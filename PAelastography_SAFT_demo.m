@@ -26,10 +26,10 @@ normalization = 1;
 % time delay multiplier
 delay_multiplier = 1.5;
 %% Folder to save figures
-% BackupFolder = fullfile(ParentFolder,'SAFT_PA_3',num2str(filenumber));
-% if ~exist(BackupFolder)
-%     mkdir(BackupFolder);
-% end
+BackupFolder = fullfile(ParentFolder,'elastography',num2str(filenumber));
+if ~exist(BackupFolder)
+    mkdir(BackupFolder);
+end
 %% Load SAFT parameters
 % multiplier of time-delay
 ParentFolder = pwd;
