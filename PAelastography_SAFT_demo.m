@@ -26,7 +26,7 @@ normalization = 1;
 % time delay multiplier
 delay_multiplier = 1.5;
 %% Folder to save figures
-% BackupFolder = fullfile(ParentFolder,'SAFT_PA',num2str(filenumber));
+% BackupFolder = fullfile(ParentFolder,'SAFT_PA_3',num2str(filenumber));
 % if ~exist(BackupFolder)
 %     mkdir(BackupFolder);
 % end

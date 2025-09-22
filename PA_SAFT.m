@@ -59,3 +59,12 @@ end
 PA = PA / max(abs(PA(:)));
 PA_saft = PA_saft / max(abs(PA_saft(:)));
 PA_saft_cf = PA_saft_cf / max(abs(PA_saft_cf(:)));
+% Get rid of data before starting point and after end point
+PA(:,1:SAFT_param.Nsz) = 0;
+PA_saft(:,1:SAFT_param.Nsz) = 0;
+PA_saft_cf(:,1:SAFT_param.Nsz) = 0;
+if (SAFT_param.Nez < size(PA,2))
+    PA(:,SAFT_param.Nez:end) = 0;
+    PA_saft(:,SAFT_param.Nez:end) = 0;
+    PA_saft_cf(:,SAFT_param.Nez:end) = 0;
+end
