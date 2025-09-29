@@ -51,6 +51,8 @@ PA_saft_cf(isnan(PA_saft_cf)) = 0;
 
 if normalization == 1
     for iz = (SAFT_param.Nsz+1):SAFT_param.Nez
+        PA(:,iz) = PA(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+        PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
         PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
     end
 end

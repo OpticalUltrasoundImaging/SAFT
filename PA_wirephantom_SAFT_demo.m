@@ -6,7 +6,7 @@ clear all; close all;
 % Load colormap
 cm = getColorMap();
 % Load PA data
-PAFolder = 'C:\Users\wlk9\OneDrive - Washington University in St. Louis\experiment data\20231201Sitai';
+PAFolder = 'C:\Users\Admin\OneDrive - Washington University in St. Louis\experiment data\20231201Sitai';
 filename = '112221';
 filenumber_step = 10;
 filenumber_start = 50;
