@@ -51,13 +51,16 @@ PA_saft_cf(isnan(PA_saft_cf)) = 0;
 
 if normalization == 1
     for iz = (SAFT_param.Nsz+1):SAFT_param.Nez
-        PA(:,iz) = PA(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
-        PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
-        PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+        % PA(:,iz) = PA(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+        % PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+        % PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+        PA(:,iz) = PA(:,iz) / SAFT_param.norm_saft_cf(iz-SAFT_param.Nsz);
+        PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.norm_saft_cf(iz-SAFT_param.Nsz);
+        PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.norm_saft_cf(iz-SAFT_param.Nsz);
     end
 end
 
-% Normalization of PA, PA_saft and PA_saft_cf, for image reconstruction
+% Normalization of PA, PA_saft and PA_saft_cf, for image sreconstruction
 PA = PA / max(abs(PA(:)));
 PA_saft = PA_saft / max(abs(PA_saft(:)));
 PA_saft_cf = PA_saft_cf / max(abs(PA_saft_cf(:)));

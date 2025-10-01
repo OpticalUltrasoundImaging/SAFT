@@ -1,2 +1,1 @@
-MATLAB SAFT code with an example
-PAelastography_SAFT_demo.m: PA SAFT demo on Sitai's PA elastography data
+A new branch testing the change of normalization factor: does not seem successful by far, may be a batter choice to stick with the previous normalization. 
