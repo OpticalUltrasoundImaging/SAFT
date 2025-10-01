@@ -36,6 +36,9 @@ ParentFolder = pwd;
 DataFolder = fullfile(ParentFolder,'SAFT_param.mat');
 SAFT_param = load(DataFolder).SAFT_param;
 SAFT_param.time_delay = SAFT_param.time_delay * delay_multiplier;
+% Load filter
+filter = load('PA_filter.mat').filter;
+filter.db = 50;
 %% Basic parameters
 % Sound speed [m/s]
 vs = 1.5e3;
@@ -66,83 +69,92 @@ Nm_saft = zeros(SAFT_param.Nez-SAFT_param.Nsz, 1);
 % starting radius of SAFT
 rs = rp + SAFT_param.Nsz * dr;
 %% SAFT
-[PA, PA_saft, PA_saft_cf] = PA_SAFT(PA, SAFT_param, normalization);
-figure;
-imagesc((1:N_ascan),z,PA');
-colormap(cm);
-% colorbar;
-clim([-0.2, 0.2]);
-set(gca,'fontsize',14);
-xlabel('N_{Ascan}','fontsize',18);
-ylabel('z[mm]','fontsize',18);
-title('Raw PA signal');
-
-% Save the figure
-if savefig == 1
-    file_name = 'raw_PA_signal.png';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-    file_name = 'raw_PA_signal.fig';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-end
-
-figure;
-imagesc((1:N_ascan),z,PA_saft');
-colormap(cm);
-% colorbar;
-clim([-0.2, 0.2]);
-set(gca,'fontsize',14);
-xlabel('N_{Ascan}','fontsize',18);
-ylabel('z[mm]','fontsize',18);
-title('PA signal after SAFT');
-
-% Save the figure
-if savefig == 1
-    file_name = 'PA_saft.png';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-    file_name = 'PA_saft.fig';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-end
-
-figure;
-imagesc((1:N_ascan),z,PA_saft_cf');
-colormap(cm);
-% colorbar;
-clim([-0.2, 0.2]);
-set(gca,'fontsize',14);
-xlabel('N_{Ascan}','fontsize',18);
-ylabel('z[mm]','fontsize',18);
-title('PA signal after SAFT+CF');
-
-% Save the figure
-if savefig == 1
-    file_name = 'PA_saft_cf.png';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-    file_name = 'PA_saft_cf.fig';
-    full_file_path = fullfile(BackupFolder, file_name);
-    saveas(gcf, full_file_path);
-end
+% [PA, PA_saft, PA_saft_cf] = PA_SAFT(PA, SAFT_param);
+% figure;
+% imagesc((1:N_ascan),z,PA');
+% colormap(cm);
+% % colorbar;
+% clim([-0.2, 0.2]);
+% set(gca,'fontsize',14);
+% xlabel('N_{Ascan}','fontsize',18);
+% ylabel('z[mm]','fontsize',18);
+% title('Raw PA signal');
+% 
+% % Save the figure
+% if savefig == 1
+%     file_name = 'raw_PA_signal.png';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+%     file_name = 'raw_PA_signal.fig';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+% end
+% 
+% figure;
+% imagesc((1:N_ascan),z,PA_saft');
+% colormap(cm);
+% % colorbar;
+% clim([-0.2, 0.2]);
+% set(gca,'fontsize',14);
+% xlabel('N_{Ascan}','fontsize',18);
+% ylabel('z[mm]','fontsize',18);
+% title('PA signal after SAFT');
+% 
+% % Save the figure
+% if savefig == 1
+%     file_name = 'PA_saft.png';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+%     file_name = 'PA_saft.fig';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+% end
+% 
+% figure;
+% imagesc((1:N_ascan),z,PA_saft_cf');
+% colormap(cm);
+% % colorbar;
+% clim([-0.2, 0.2]);
+% set(gca,'fontsize',14);
+% xlabel('N_{Ascan}','fontsize',18);
+% ylabel('z[mm]','fontsize',18);
+% title('PA signal after SAFT+CF');
+% 
+% % Save the figure
+% if savefig == 1
+%     file_name = 'PA_saft_cf.png';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+%     file_name = 'PA_saft_cf.fig';
+%     full_file_path = fullfile(BackupFolder, file_name);
+%     saveas(gcf, full_file_path);
+% end
 %% Image reconstruction
-% filter parameter
-n = 260;
-f = [0, 0.1, 0.1, 0.25, 0.25, 1];
-m = [0, 0, 1, 1, 0, 0];
-db1 = 40;
-db2 = 40;
-db3 = 45;
-% SAFT
-PA_filt_raw = zeros(size(PA));
-PA_filt_saft = zeros(size(PA));
-PA_filt_saft_cf = zeros(size(PA));
-for i = 1:size(PA, 1)
-    PA_filt_raw(i,:) = PA_reconstruction(PA(i,:), n ,f, m, db1);
-    PA_filt_saft(i,:) = PA_reconstruction(PA_saft(i,:), n ,f, m, db2);
-    PA_filt_saft_cf(i,:) = PA_reconstruction(PA_saft_cf(i,:), n ,f, m, db3);
-end
+% % filter parameter
+% n = 260;
+% f = [0, 0.1, 0.1, 0.25, 0.25, 1];
+% m = [0, 0, 1, 1, 0, 0];
+% db1 = 45;
+% db2 = 45;
+% db3 = 45;
+% % SAFT
+% PA_filt_raw = zeros(size(PA));
+% PA_filt_saft = zeros(size(PA));
+% PA_filt_saft_cf = zeros(size(PA));
+% for i = 1:size(PA, 1)
+%     PA_filt_raw(i,:) = PA_reconstruction(PA(i,:), n ,f, m, db1);
+%     PA_filt_saft(i,:) = PA_reconstruction(PA_saft(i,:), n ,f, m, db2);
+%     PA_filt_saft_cf(i,:) = PA_reconstruction(PA_saft_cf(i,:), n ,f, m, db3);
+% end
+% if normalization == 1
+%     for iz = (SAFT_param.Nsz+1):SAFT_param.Nez
+%         PA_filt_raw(:,iz) = PA_filt_raw(:,iz) / SAFT_param.norm_raw(iz-SAFT_param.Nsz);
+%         PA_filt_saft(:,iz) = PA_filt_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+%         PA_filt_saft_cf(:,iz) = PA_filt_saft_cf(:,iz) / SAFT_param.norm_saftcf(iz-SAFT_param.Nsz);
+%     end
+% end
+
+[PA, PA_saft, PA_saft_cf, PA_filt_raw, PA_filt_saft, PA_filt_saft_cf] = PA_saft_pipeline(PA, SAFT_param, filter, normalization);
 %% Image reconstruction in cylindrical coordinates
 r1 = rp + dr * (1:size(PA, 2));
 % polar coordinates of PA signals, -pi because atan2 in T2 ranges in

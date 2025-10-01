@@ -1,4 +1,4 @@
-function [PA, PA_saft, PA_saft_cf] = PA_SAFT(PA, SAFT_param, normalization)
+function [PA, PA_saft, PA_saft_cf] = PA_SAFT(PA, SAFT_param)
 % PA SAFT function for AR-PAM A-lines
 % A-scan number each roration
 N_ascan = size(PA, 1);
@@ -49,13 +49,16 @@ PA_saft_cf = PA_saft .* CF;
 % Replace NaN values with 0
 PA_saft_cf(isnan(PA_saft_cf)) = 0;
 
-if normalization == 1
-    for iz = (SAFT_param.Nsz+1):SAFT_param.Nez
-        PA(:,iz) = PA(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
-        PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
-        PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
-    end
+% This depth-wise compensation is made compulsory
+for iz = (SAFT_param.Nsz+1):SAFT_param.Nez
+    PA(:,iz) = PA(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+    PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+    PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+    % PA(:,iz) = PA(:,iz) / SAFT_param.norm_raw(iz-SAFT_param.Nsz);
+    % PA_saft(:,iz) = PA_saft(:,iz) / SAFT_param.amp_norm(iz-SAFT_param.Nsz);
+    % PA_saft_cf(:,iz) = PA_saft_cf(:,iz) / SAFT_param.norm_saftcf(iz-SAFT_param.Nsz);
 end
+
 
 % Normalization of PA, PA_saft and PA_saft_cf, for image reconstruction
 PA = PA / max(abs(PA(:)));
