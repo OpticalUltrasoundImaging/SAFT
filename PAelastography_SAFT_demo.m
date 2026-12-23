@@ -38,7 +38,7 @@ SAFT_param = load(DataFolder).SAFT_param;
 SAFT_param.time_delay = SAFT_param.time_delay * delay_multiplier;
 % Load filter
 filter = load('PA_filter.mat').filter;
-filter.db = 50;
+filter.db = 45;
 %% Basic parameters
 % Sound speed [m/s]
 vs = 1.5e3;

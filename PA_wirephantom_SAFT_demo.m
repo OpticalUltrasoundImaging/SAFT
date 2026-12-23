@@ -1,12 +1,14 @@
 % PA SAFT code tested on Sitai's wire phantom data (should be? confirm)
 % Modified from C:\Users\Admin\OneDrive - Washington University in St.
 % Louis\MATLAB codes\SAFT\20231107SAFT\SAFT_pa_1_mFile_test_1.m
+% OCT 12, 2025: The max position of SAFT of filenumber_end is incorrect
 clear all; close all;
 %% Load data
 % Load colormap
 cm = getColorMap();
 % Load PA data
 PAFolder = 'C:\Users\Admin\OneDrive - Washington University in St. Louis\experiment data\20231201Sitai';
+% PAFolder = '/Users/wanglukai/Library/CloudStorage/OneDrive-WashingtonUniversityinSt.Louis/experiment data/20231201Sitai';
 filename = '112221';
 filenumber_step = 10;
 filenumber_start = 50;
