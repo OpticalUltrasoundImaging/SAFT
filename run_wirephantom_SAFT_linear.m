@@ -1,23 +1,40 @@
 function [results, runDir] = run_wirephantom_SAFT_linear(options)
+% Default: uncompensated conventional PA, geometric SAFT (1x), and Peak50.
+%   [R,folder] = run_wirephantom_SAFT_linear;  % all 251 frames, 50:300
+%   run_wirephantom_SAFT_linear(Frames=[50 153 280],RenderFrames=false)
+%   run_wirephantom_SAFT_linear(UseCF=true)    % CF on both SAFT averages
+% No depth compensation or independent peak scaling. The display reference
+% is the maximum averaged/selected envelope over all valid samples, lines,
+% methods and requested frames. Only displayed images clip at -45 dB.
+% R.depthData contains one row per frame and three method columns. The
+% wire region in frames/frame_NNN.mat stores linear rf, env, rfSum, envSum,
+% envNormalized and envDB [A-line offset x sample x method]. SaveEnvelopes
+% also writes full gated RF and linear envelopes in single precision
+% (~10.1 GB for 251 frames). Set SaveEnvelopes=false for compact ROI files.
+% The original Gaussian FWHM and background statistics use linear values.
+% SNR and contrast are dB differences using the same global reference.
+%
+% Historical compensated modes are explicit and use their original settings.
+%   run_wirephantom_SAFT_linear(LegacyIdeal=true)  % original ideal-delay sweep
 % Compare nine SAFT apertures and delays, with and without CF:
 %   [R,folder] = run_wirephantom_SAFT_linear(CompareApertures=true);
 %   run_wirephantom_SAFT_linear(CompareApertures=true,Frames=[60 158 270])
 %   run_wirephantom_SAFT_linear(ComparisonRun=folder)  % resume or replot
 % This mode screens all 370 frames of 112221PAUS.bin. Frames limits scoring.
 % It uses the frozen wire settings and the same calibration_251 tables as
-% PAelastography_SAFT_demo. It saves linear ROI envelopes, not full scans.
+% the earlier elastography comparison. It saves linear ROI envelopes.
 % ValidateApertures=true also refits six tables with each test depth held out
 % on the original 50:300 sweep. Both directions at a repeated depth stay together.
 % See prepareWireComparison for the required calibration and reference folders.
-% Other settings below apply to the original workflow, retained by default.
+% The following notes apply only to LegacyIdeal=true.
 %
-% Default: all 251 frames (50:300), SAFT-CF-centered RF and per-frame images.
+% Original ideal-delay workflow, SAFT-CF-centered RF and per-frame images.
 % SaveEnvelopes=false skips full polar envelopes (about 12.55 GB for 251 frames).
 % RenderFrames=false defers per-frame PNGs while retaining frame data.
 % Run from Taylor_SAFT. Each call writes a separate wire_phantom_linear run.
 % [results, folder] = run_wirephantom_SAFT_linear;
 % Originally center-only depths now average three aligned samples before CF.
-% Quick trial: run_wirephantom_SAFT_linear(DelayMultiplier=1.2, ...
+% Quick trial: run_wirephantom_SAFT_linear(LegacyIdeal=true,DelayMultiplier=1.2, ...
 %     MaxNeighborsPerSide=12, Frames=[50 160 300], SaveEnvelopes=false)
 % Reconstruct Original, SAFT, SAFT_CF, Ideal_SAFT and Ideal_SAFT_CF.
 % Use the current SAFT_CF peak as the common depth and center for the
@@ -33,10 +50,12 @@ function [results, runDir] = run_wirephantom_SAFT_linear(options)
 % BackgroundOffsets=[60 90] means +/-60 through +/-90 A-lines, inclusive.
 % BackgroundHalfDepth=36 means +/-36 samples (+/-0.30 mm).
 arguments
+    options.LegacyIdeal (1,1) logical = false
+    options.UseCF (1,1) logical = false
     options.CompareApertures (1,1) logical = false
     options.ValidateApertures (1,1) logical = true
     options.ComparisonRun (1,1) string = ""
-    options.DelayMultiplier (1,1) double {mustBeFinite,mustBeNonnegative} = 1.5
+    options.DelayMultiplier (1,:) double {mustBeFinite,mustBeNonnegative} = zeros(1,0)
     options.MaxNeighborsPerSide (1,1) double {mustBeInteger,mustBePositive} = 250
     options.Frames (1,:) double {mustBeInteger,mustBePositive} = zeros(1,0)
     options.RenderFrames (1,1) logical = true
@@ -47,14 +66,19 @@ arguments
     options.DataFolder (1,1) string = "C:\Users\Admin\OneDrive - Washington University in St. Louis\experiment data\20231201Sitai"
 end
 here = fileparts(mfilename('fullpath'));
-if options.CompareApertures || strlength(options.ComparisonRun)>0
+apertureMode = options.CompareApertures || strlength(options.ComparisonRun)>0;
+assert(~(apertureMode && options.LegacyIdeal),'Choose a single comparison mode.');
+if isempty(options.DelayMultiplier)
+    options.DelayMultiplier = 1;
+    if apertureMode || options.LegacyIdeal, options.DelayMultiplier = 1.5; end
+end
+assert(isscalar(options.DelayMultiplier),'Provide one delay multiplier.');
+if apertureMode
     [results,runDir]=compareWireApertures(here,options);
     return
 end
 if isempty(options.Frames), options.Frames=50:300; end
 cfg = options;
-% Always use at least one neighbor per side. Added pairs have zero delay.
-% MaxNeighborsPerSide=5 limits each depth to at most 11 contributing lines.
 cfg.fileID = '112221';
 cfg.inputFile = fullfile(cfg.DataFolder,[cfg.fileID 'PAUS.bin']);
 cfg.reader = which('ReadFilePAUS');
@@ -103,6 +127,12 @@ cfg.inputModified = inputInfo.date;
 source = load(fullfile(here,'SAFT_param.mat'),'SAFT_param');
 p = source.SAFT_param;
 assert(abs(p.dr-cfg.dz_mm)<1e-10 && p.Nez<cfg.depthSamples,'Check SAFT depth calibration.');
+if ~cfg.LegacyIdeal
+    [results,runDir] = uncompensatedSweep(here,cfg,p);
+    return
+end
+
+% Legacy ideal-delay workflow only.
 % Select rows before widening the aperture. Both added neighbors use the
 % center RF sample, overriding even nonzero delays in previously unused slots.
 addedPair = p.N_saft(:)==1;
@@ -163,7 +193,7 @@ for k = 1:nFrames
     rf(:,1:200) = 0;
     % Keep the existing RF compensation and scale of each PA_SAFT branch.
     % Skip PA_reconstruction and all post-log normalization for measurements.
-    [original,saft,saftCF] = batchSAFT(rf,p);
+    [original,saft,saftCF] = batchSAFT(rf,p,true);
     envelopes = {linearEnvelope(original,kernel),linearEnvelope(saft,kernel), ...
         linearEnvelope(saftCF,kernel)};
     clear original saft saftCF
@@ -679,7 +709,7 @@ ylabel(layout,'Radial offset (mm)');
 exportgraphics(fig,fullfile(runDir,'wire_images.png'),'Resolution',160);
 end
 
-function [raw,saft,weighted] = batchSAFT(raw,p)
+function [raw,saft,weighted,summed] = batchSAFT(raw,p,legacyScaling)
 % Equivalent to PA_SAFT, vectorized over lines at each active offset.
 % Visit neighbors in ascending source-line order, including the circular seam.
 saft = raw;
@@ -704,21 +734,27 @@ for pass = 1:4
         energy(target,cols) = energy(target,cols)+abs(a).^2;
     end
 end
+outside = [1:p.Nsz p.Nez:size(raw,2)];
+if nargout>3
+    summed = saft;  % before division by the number of contributing lines
+    summed(:,outside) = 0;
+end
 nf = 2*double(p.N_saft(:)).'-1;
 cf = abs(saft(:,z)).^2./(energy(:,z).*nf);
 cf(isnan(cf)) = 0;
 saft(:,z) = saft(:,z)./nf;
 weighted = raw;
 weighted(:,z) = saft(:,z).*cf;
-% Match the helper's compensation and normalization before depth gating.
-scale = reshape(p.amp_norm,1,[]);
-raw(:,z) = raw(:,z)./scale;
-saft(:,z) = saft(:,z)./scale;
-weighted(:,z) = weighted(:,z)./scale;
-raw = raw/max(abs(raw(:)));
-saft = saft/max(abs(saft(:)));
-weighted = weighted/max(abs(weighted(:)));
-outside = [1:p.Nsz p.Nez:size(raw,2)];
+if legacyScaling
+    % Reproduce historical measurements only in LegacyIdeal mode.
+    scale = reshape(p.amp_norm,1,[]);
+    raw(:,z) = raw(:,z)./scale;
+    saft(:,z) = saft(:,z)./scale;
+    weighted(:,z) = weighted(:,z)./scale;
+    raw = raw/max(abs(raw(:)));
+    saft = saft/max(abs(saft(:)));
+    weighted = weighted/max(abs(weighted(:)));
+end
 raw(:,outside) = 0;
 saft(:,outside) = 0;
 weighted(:,outside) = 0;
@@ -1060,7 +1096,8 @@ else
     edges = z+[-1;1]*cfg.dz_mm/2;
 end
 x = d.offsets;
-N = d.N_saft(first)-0.5;
+% New comparison stores [conventional, geometric, Peak50] in columns.
+N = d.N_saft(first,end)-0.5;
 fig = figure('Name','Positive RF peaks','Color','w','Position',[100 90 1060 820]);
 ax = axes(fig);
 depthCells(ax,x,edges,group,d.maxPositiveRF);
@@ -1075,9 +1112,14 @@ if cfg.focalDepth_mm>edges(1) && cfg.focalDepth_mm<edges(end)
 end
 title(ax,{sprintf('Positive peaks of the undelayed RF   |   %d frames, %d depths',numel(d.frame),numel(z)),...
     'Dashed boundaries show the active aperture. Repeated depths are averaged for display.'});
-xlabel(ax,'A-line offset from the current SAFT-CF peak');
+if cfg.LegacyIdeal
+    xlabel(ax,'A-line offset from the current SAFT-CF peak');
+else
+    xlabel(ax,'A-line offset from the conventional peak (white boundaries show Peak50)');
+end
 ylabel(ax,'Acoustic depth from probe surface (mm)');
 exportgraphics(fig,fullfile(runDir,'positive_peaks_69_by_depth.png'),'Resolution',170);
+if ~cfg.LegacyIdeal, return; end
 
 fig = figure('Name','Current and ideal RF delays','Color','w','Position',[40 80 1360 780]);
 layout = tiledlayout(fig,1,2,'Padding','compact','TileSpacing','compact');
@@ -1949,4 +1991,322 @@ for cf=[false true]
 end
 title(L,'Wire coverage, aperture and angular sampling','FontSize',16);
 exportgraphics(fig,fullfile(out,'sampling_and_aperture.png'),'Resolution',145);
+end
+
+function [results,runDir] = uncompensatedSweep(here,cfg,geometry)
+% Match the three reconstructions in PAelastography_SAFT_demo. Use the
+% existing wire FIR, lateral gauss1 fit and both definitions of background.
+assert(cfg.DelayMultiplier==1 && cfg.MaxNeighborsPerSide==250, ...
+    'This comparison uses both tables as stored. Use LegacyIdeal=true for custom geometry.');
+peakFile = fullfile(here,'SAFT_param_peak50.mat');
+P = load(peakFile,'SAFT_param','peak50');
+peak50 = P.SAFT_param;
+meta = P.peak50;
+assert(strcmp(meta.method,'Peak50') && meta.linesPerTurn==cfg.lines && ...
+    meta.fs_Hz==cfg.fs_Hz && meta.rotationRadius_mm==cfg.radius_mm && ...
+    meta.soundSpeed_m_s==cfg.soundSpeed_m_s && meta.depthSamples==cfg.depthSamples && ...
+    meta.focalDepth_mm==cfg.focalDepth_mm && abs(peak50.dr-cfg.dz_mm)<1e-10 && ...
+    geometry.Nsz==peak50.Nsz && geometry.Nez==peak50.Nez,'Calibration grid mismatch.');
+cfg.methodNames = ["Conventional","Geometric","Peak50"];
+cfg.beamformer = 'batchSAFT without compensation or peak scaling';
+cfg.plottedMethod = 'Peak50';
+cfg.validDepth = (geometry.Nsz+1):(geometry.Nez-1);
+valid = cfg.validDepth;
+assert(2*cfg.BackgroundHalfDepth+1<=numel(valid),'Background is too tall.');
+tables = {[],geometry,peak50};
+for m=2:3
+    p=tables{m};
+    grid=(p.Nsz+1:p.Nez).';
+    N=double(p.N_saft(:));
+    assert(numel(N)==numel(grid) && all(N>=1 & N==fix(N)) && ...
+        max(N)-1<=size(p.time_delay,2) && max(N)-1<cfg.lines/2,'Invalid aperture.');
+    src=round(grid+p.time_delay);
+    use=(1:size(p.time_delay,2))<N;
+    assert(all(src(use)>=1 & src(use)<=cfg.depthSamples),'Invalid active delay.');
+end
+edges=cfg.passband_Hz/(cfg.fs_Hz/2);
+kernel=fir2(cfg.filterOrder,[0 edges(1) edges(1) edges(2) edges(2) 1],[0 0 1 1 0 0]);
+stamp=char(datetime('now','Format','yyyyMMdd_HHmmss_SSS'));
+runDir=fullfile(here,'wire_phantom_linear',['uncompensated_' stamp]);
+[ok,msg,id]=mkdir(runDir);
+assert(ok && isempty(id),'Cannot create comparison folder. %s',msg);
+mkdir(fullfile(runDir,'frames'));
+if cfg.RenderFrames, mkdir(fullfile(runDir,'reconstructions')); end
+if cfg.SaveEnvelopes, mkdir(fullfile(runDir,'envelopes')); end
+copyfile(fullfile(here,'run_wirephantom_SAFT_linear.m'), ...
+    fullfile(runDir,'run_wirephantom_SAFT_linear.m.txt'));
+save(fullfile(runDir,'settings.mat'),'cfg','geometry','peak50','peakFile','kernel');
+fprintf('Uncompensated wire comparison in %s\n',runDir);
+
+% Pass 1. Save linear data first. The common gain is unknown until every
+% frame has been processed. Never scale an individual image to its peak.
+n=numel(cfg.Frames);
+metrics=cell(n,3);
+peaks69=cell(n,1);
+maxPositiveRF=nan(n,69);
+offsets=(-cfg.roiHalfWidth:cfg.roiHalfWidth).';
+span=min(cfg.lines/2-1,cfg.BackgroundOffsets(2)+10);
+viewOffsets=-span:span;
+globalPeak=0;
+for k=1:n
+    frame=cfg.Frames(k);
+    acquisition=ReadFilePAUS(char(cfg.DataFolder),frame,cfg.fileID);
+    input=double(acquisition{1}(1:cfg.depthSamples,:).');
+    clear acquisition
+    input(:,1:200)=0;
+    assert(isequal(size(input),[cfg.lines cfg.depthSamples]) && all(isfinite(input(:))), ...
+        'Unexpected input at frame %d.',frame);
+    original=zeros(size(input));
+    original(:,valid)=input(:,valid);
+    conventional=linearEnvelope(original,kernel);
+
+    % Use the known wire trajectory only to narrow the depth search. The
+    % common ROI anchor is the measured conventional peak in this frame.
+    anchor=find(meta.frame==frame,1);
+    search=valid;
+    if ~isempty(anchor)
+        search=intersect(valid,meta.wireSample(anchor)+(-cfg.roiHalfDepth:cfg.roiHalfDepth));
+    end
+    [line,sample]=findPeak(conventional,search);
+    rows=mod(line-1+offsets,cfg.lines)+1;
+    cols=intersect(sample+(-cfg.roiHalfDepth:cfg.roiHalfDepth),valid);
+    side=sideRegions(line,sample,cfg);
+    viewLines=mod(line-1+viewOffsets,cfg.lines)+1;
+    half=max(120,cfg.BackgroundHalfDepth+8);
+    viewSamples=intersect(sample+(-half:half),valid);
+    viewSize=[numel(viewLines) numel(viewSamples) 3];
+    rf=zeros(viewSize); env=zeros(viewSize);
+    rfSum=zeros(viewSize); envSum=zeros(viewSize);
+    profiles=cell(1,3);
+    if cfg.SaveEnvelopes
+        fullRF=zeros(cfg.lines,numel(valid),3,'single');
+        fullEnvelope=zeros(size(fullRF),'single');
+    end
+    u=sample-geometry.Nsz;
+    v=struct('centerLine',line,'centerSample',sample,'N_saft',peak50.N_saft(u), ...
+        'samples',intersect(sample+(-cfg.RFHalfWindow:cfg.RFHalfWindow),valid));
+    fc=cfg; fc.Frame=frame;
+    [peaks69{k},window69]=measurePositivePeaks69(input,v,fc);
+    maxPositiveRF(k,:)=peaks69{k}.MaxPositiveRF.';
+    centerClipped=any(window69(35,:)<=-1 | window69(35,:)>=1-1/32768);
+
+    for m=1:3
+        if m==1
+            signal=original; summed=original;
+            E=conventional; S=conventional;
+            N=1;
+        else
+            % False disables legacy compensation AND independent peak scaling.
+            [~,signal,weighted,summed]=batchSAFT(input,tables{m},false);
+            if cfg.UseCF, signal=weighted; end
+            clear weighted
+            E=linearEnvelope(signal,kernel);
+            S=linearEnvelope(summed,kernel);
+            N=tables{m}.N_saft(u);
+        end
+        globalPeak=max(globalPeak,max(E(:,valid),[],'all'));
+        rf(:,:,m)=signal(viewLines,viewSamples);
+        env(:,:,m)=E(viewLines,viewSamples);
+        rfSum(:,:,m)=summed(viewLines,viewSamples);
+        envSum(:,:,m)=S(viewLines,viewSamples);
+        if cfg.SaveEnvelopes
+            fullRF(:,:,m)=single(signal(:,valid));
+            fullEnvelope(:,:,m)=single(E(:,valid));
+        end
+        % This is the original linear analysis. The peak division inside
+        % gauss1 conditions the solver only. Absolute amplitudes stay intact.
+        [r,profiles{m}]=measureWire(E,rows,cols,offsets,frame,cfg.methodNames(m),cfg,side);
+        r.ReferenceDepth_mm=sample*cfg.dz_mm;
+        r.N_saft=N;
+        r.TotalLines=2*N-1;
+        r.Peak50Calibrated=meta.calibrated(u);
+        r.CenterClipped=centerClipped;
+        r.ROICropped=numel(cols)<2*cfg.roiHalfDepth+1;
+        r.PeakAbsRF=max(abs(signal(rows,cols)),[],'all');
+        r.ROIMean=mean(E(rows,cols),'all');
+        r.ROIRMS=sqrt(mean(E(rows,cols).^2,'all'));
+        r.SumPeakEnvelope=max(S(rows,cols),[],'all');
+        r.SumROIRMS=sqrt(mean(S(rows,cols).^2,'all'));
+        r.SumPeakAbsRF=max(abs(summed(rows,cols)),[],'all');
+        metrics{k,m}=r;
+    end
+    file=fullfile(runDir,'frames',sprintf('frame_%03d.mat',frame));
+    methodNames=cfg.methodNames;
+    save(file,'frame','methodNames','line','sample','viewLines','viewOffsets','viewSamples', ...
+        'rf','env','rfSum','envSum','profiles','window69','-v7');
+    if cfg.SaveEnvelopes
+        save(fullfile(runDir,'envelopes',sprintf('linear_%03d.mat',frame)), ...
+            'frame','methodNames','fullRF','fullEnvelope','valid','-v7');
+    end
+    fprintf('Frame %d (%d/%d), conventional depth %.3f mm\n',frame,k,n,sample*cfg.dz_mm);
+end
+assert(isfinite(globalPeak) && globalPeak>0,'No positive reference amplitude.');
+cfg.globalPeak=globalPeak;
+cfg.globalReference='Maximum linear envelope across all valid pixels, methods and requested frames';
+save(fullfile(runDir,'settings.mat'),'cfg','globalPeak','-append');
+
+% One global reference, no clipping before the comparison. Subtract the
+% log of the LINEAR background standard deviation or mean, never the
+% standard deviation or mean of a clipped dB image. These differences
+% reproduce the amplitude ratios in measureWire, including its eps guard.
+M=struct2table(vertcat(metrics{:}));
+M.PeakNormalized=M.PeakEnvelope/globalPeak;
+M.Peak_dB=20*log10(M.PeakNormalized);
+toDB=@(x) 20*log10(max(x,eps)/globalPeak);
+M.Background2DStd_dB=toDB(M.Background2DStd);
+M.Background2DMean_dB=toDB(M.Background2DMean);
+M.SNR2D_dB=M.Peak_dB-M.Background2DStd_dB;
+M.Contrast2D_dB=M.Peak_dB-M.Background2DMean_dB;
+M.SNR_dB=M.Peak_dB-toDB(M.BackgroundStd);
+M.Contrast_dB=M.Peak_dB-toDB(M.BackgroundMean);
+assert(max(abs(M.SNR2D_dB-20*log10(M.SNR2D_linear)))<1e-8 && ...
+    max(abs(M.Contrast2D_dB-20*log10(M.Contrast2D_linear)))<1e-8, ...
+    'Global scaling changed a linear ratio.');
+
+% Metrics are stacked in method-major order. Retain acquisition order
+% in the MAT arrays, including repeated depths. Sort only the CSV/plots.
+fields={'PeakEnvelope','PeakAbsRF','ROIMean','ROIRMS','SumPeakEnvelope', ...
+    'SumPeakAbsRF','SumROIRMS','TotalLines','N_saft','PeakNormalized','Peak_dB', ...
+    'FWHM_mm','FWHM_lines','SNR2D_dB','Contrast2D_dB','SNR_dB','Contrast_dB'};
+D=struct('frame',cfg.Frames(:),'depth_mm',M.ReferenceDepth_mm(1:n), ...
+    'methods',cfg.methodNames,'globalPeak',globalPeak,'offsets',-34:34, ...
+    'maxPositiveRF',maxPositiveRF,'centerClipped',M.CenterClipped(1:n));
+C=table(D.frame,D.depth_mm,D.centerClipped,M.Peak50Calibrated(1:n), ...
+    'VariableNames',{'Frame','Depth_mm','CenterClipped','Peak50Calibrated'});
+for j=1:numel(fields)
+    name=fields{j};
+    data=reshape(M.(name),n,3);
+    D.(name)=data;
+    for m=1:3
+        C.(cfg.methodNames(m)+"_"+name)=data(:,m);
+    end
+end
+C.Peak50VsGeometricFWHM_pct=100*(D.FWHM_mm(:,3)./D.FWHM_mm(:,2)-1);
+C.Peak50VsGeometricSNR_dB=D.SNR2D_dB(:,3)-D.SNR2D_dB(:,2);
+C.Peak50VsGeometricContrast_dB=D.Contrast2D_dB(:,3)-D.Contrast2D_dB(:,2);
+summary=table(cfg.methodNames(:),median(D.PeakEnvelope,1).',median(D.FWHM_mm,1).', ...
+    median(D.SNR2D_dB,1).',median(D.Contrast2D_dB,1).',sum(D.FWHM_lines<2,1).', ...
+    'VariableNames',{'Method','MedianPeak','MedianFWHM_mm','MedianSNR2D_dB', ...
+    'MedianContrast2D_dB','BelowTwoIntervals'});
+measurements=sortrows(M,{'Frame','Method'});
+comparison=sortrows(C,{'Depth_mm','Frame'});
+depthData=D;
+positivePeaks69=vertcat(peaks69{:});
+writetable(measurements,fullfile(runDir,'measurements.csv'));
+writetable(comparison,fullfile(runDir,'comparison_by_depth.csv'));
+writetable(summary,fullfile(runDir,'summary.csv'));
+writetable(positivePeaks69,fullfile(runDir,'positive_peaks_69.csv'));
+save(fullfile(runDir,'depth_data.mat'),'depthData','comparison','measurements', ...
+    'positivePeaks69','globalPeak','summary','cfg','-v7');
+results=struct('depthData',D,'measurements',measurements,'comparison',comparison, ...
+    'summary',summary,'cfg',cfg,'runDir',runDir,'globalPeak',globalPeak);
+disp(summary);
+plotSweepTrends(D,cfg,runDir);
+plotDepthMaps(D,cfg,runDir);
+
+% Pass 2. Store normalized linear and unclipped log images separately
+% alongside each unscaled wire region. Only imagesc applies the 45 dB floor.
+for k=1:n
+    frame=cfg.Frames(k);
+    file=fullfile(runDir,'frames',sprintf('frame_%03d.mat',frame));
+    A=load(file,'env','viewSamples','viewOffsets','profiles','sample');
+    envNormalized=A.env./globalPeak;
+    envDB=20*log10(max(envNormalized,realmin));
+    frameMetrics=M(k+(0:2)*n,:);
+    save(file,'envNormalized','envDB','globalPeak','frameMetrics','-append');
+    if cfg.RenderFrames
+        plotSweepFrame(A,envDB,frameMetrics,cfg,runDir);
+    end
+end
+fprintf('Global envelope peak %.8g. Saved results to %s\n',globalPeak,runDir);
+end
+
+function plotSweepTrends(D,cfg,runDir)
+% Every acquisition is a point, including ADC-limit hits and repeated depths.
+fields={{'PeakEnvelope','ROIRMS','SumPeakEnvelope','SumROIRMS'}, ...
+    {'FWHM_mm','SNR2D_dB','Contrast2D_dB','Peak_dB','SNR_dB','Contrast_dB'}};
+titles={{'Wire peak','Wire ROI RMS','Coherent sum peak','Coherent sum ROI RMS'}, ...
+    {'Lateral FWHM (mm)','SNR, side regions (dB)','Contrast, side regions (dB)', ...
+    'Peak relative to global maximum (dB)','SNR, axial background (dB)','Contrast, axial background (dB)'}};
+headings={'Linear envelope amplitudes before global normalization','Wire performance by depth'};
+paths={'amplitude_by_depth.png','performance_by_depth.png'};
+colors=[.34 .37 .41; .05 .36 .72; .89 .31 .06];
+names=sweepLabels(cfg);
+for page=1:2
+    fig=figure('Name',headings{page},'Color','w','Position',[45 45 1400 810]);
+    L=tiledlayout(fig,2,numel(fields{page})/2,'Padding','compact','TileSpacing','compact');
+    title(L,sprintf('%s (%d frames)',headings{page},numel(D.frame)));
+    for j=1:numel(fields{page})
+        ax=nexttile(L); hold(ax,'on');
+        Y=D.(fields{page}{j});
+        h=gobjects(3,1);
+        for m=1:3
+            h(m)=scatter(ax,D.depth_mm,Y(:,m),15,colors(m,:),'filled','MarkerFaceAlpha',.72);
+        end
+        if min(D.depth_mm)<cfg.focalDepth_mm && max(D.depth_mm)>cfg.focalDepth_mm
+            xline(ax,cfg.focalDepth_mm,':k','HandleVisibility','off');
+        end
+        grid(ax,'on'); title(ax,titles{page}{j});
+        if page==1, ylabel(ax,'Linear amplitude'); end
+        if j==1
+            lg=legend(ax,h,names,'Orientation','horizontal','Box','off');
+            lg.Layout.Tile='north';
+        end
+    end
+    xlabel(L,'Conventional wire depth from probe surface (mm)');
+    exportgraphics(fig,fullfile(runDir,paths{page}),'Resolution',160);
+end
+end
+
+function labels=sweepLabels(cfg)
+labels=["Conventional PA","Geometric SAFT","Peak50 SAFT"];
+if cfg.UseCF, labels(2:3)=labels(2:3)+"-CF"; end
+end
+
+function plotSweepFrame(A,envDB,T,cfg,runDir)
+% Same color and profile scales, including across different frames.
+fig=figure('Visible','off','Color','w','Position',[30 40 1370 920]);
+cleanup=onCleanup(@()close(fig));
+L=tiledlayout(fig,3,3,'Padding','compact','TileSpacing','compact');
+title(L,sprintf('Frame %d at %.3f mm, one reference across the sweep', ...
+    T.Frame(1),T.ReferenceDepth_mm(1)));
+names=sweepLabels(cfg);
+limits=[-cfg.displayRange_dB 0];
+side=A.profiles{1}.background2D;
+tangent=linspace(-2.5,2.5,301);
+radial=linspace(-0.7,0.7,101);
+[x,y]=meshgrid(tangent,radial);
+rc=cfg.radius_mm+A.sample*cfg.dz_mm;
+aq=atan2(x,rc+y)/cfg.dTheta;
+sq=(hypot(x,rc+y)-cfg.radius_mm)/cfg.dz_mm;
+for m=1:3
+    ax=nexttile(L,m);
+    imagesc(ax,A.viewOffsets,A.viewSamples*cfg.dz_mm,envDB(:,:,m).',limits);
+    colormap(ax,gray(256)); hold(ax,'on');
+    for start=[-cfg.BackgroundOffsets(2) cfg.BackgroundOffsets(1)]
+        rect=[start-.5 (side.samples(1)-.5)*cfg.dz_mm numel(side.left) numel(side.samples)*cfg.dz_mm];
+        rectangle(ax,'Position',rect,'EdgeColor',[.05 .97 .91],'LineWidth',1.3);
+    end
+    title(ax,names(m)); xlabel(ax,'A-line offset');
+    if m==1, ylabel(ax,'Depth (mm)'); end
+    if m==3, cb=colorbar(ax); cb.Label.String='dB'; end
+    ax=nexttile(L,m+3);
+    % Interpolate linear, unscaled data inside the acquired region.
+    cart=interp2(A.viewOffsets,A.viewSamples,A.env(:,:,m).',aq,sq,'linear',0);
+    imagesc(ax,tangent,radial,20*log10(max(cart./cfg.globalPeak,realmin)),limits);
+    axis(ax,'image','xy'); colormap(ax,hot(256));
+    title(ax,sprintf('SNR %.2f dB, contrast %.2f dB',T.SNR2D_dB(m),T.Contrast2D_dB(m)));
+    xlabel(ax,'Tangential offset (mm)');
+    if m==1, ylabel(ax,'Radial offset (mm)'); end
+    if m==3, cb=colorbar(ax); cb.Label.String='dB'; end
+    ax=nexttile(L,m+6); q=A.profiles{m};
+    plot(ax,q.lateral_mm,q.profile/cfg.globalPeak,'.','MarkerSize',10); hold(ax,'on');
+    plot(ax,q.lateral_mm,q.fitCurve/cfg.globalPeak,'LineWidth',1.5);
+    grid(ax,'on'); xlim(ax,[-4 4]); ylim(ax,[0 1.1]);
+    title(ax,sprintf('FWHM %.3f mm, R^2 %.3f',T.FWHM_mm(m),T.FitR2(m)));
+    xlabel(ax,'Tangential offset (mm)');
+    if m==1, ylabel(ax,'Fraction of global peak'); end
+end
+exportgraphics(fig,fullfile(runDir,'reconstructions',sprintf('frame_%03d.png',T.Frame(1))), ...
+    'Resolution',135);
 end
