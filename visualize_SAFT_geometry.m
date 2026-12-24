@@ -1,5 +1,6 @@
 % Visualize circular PA SAFT geometry with unscaled, fractional delays.
-% Run beside SAFT_param.mat. The saved aperture is shown for comparison.
+% Run beside SAFT_param.mat. The effective aperture matches the single-frame
+% workflow at its default cap, before delay scaling and sample rounding.
 folder = fileparts(mfilename('fullpath'));
 data = load(fullfile(folder,'SAFT_param.mat'),'SAFT_param');
 p = data.SAFT_param;
@@ -11,7 +12,7 @@ diameter = 8.5;
 c = 1500;
 fs = 180e6;
 nLines = 1000;
-selectedDepths_mm = [6.5 8 10 12 14 15 16 17 18 19 20];
+selectedDepths_mm = [6.5 8 10 12 14 14.75 15 15.25 16 17 18 19 20];
 dr = 1000*c/fs;
 halfAngle = asin(diameter/(2*f));
 
@@ -31,47 +32,58 @@ inCone = atan2(lateral,abs(axial)) <= halfAngle;
 accepted = inCone & (axial < 0 | distance <= f);
 % Match the original loop, which stops at the first rejected neighbor.
 accepted = logical(cumprod(accepted,2));
-N_saft = 1 + sum(accepted,2);
-totalLines = 2*N_saft - 1;
-delaySamples = sign(depth_mm-f).*(distance-abs(depth_mm-f))/dr;
-delaySamples(~accepted) = NaN; % Outside the aperture, distinct from zero delay
+% Keep the geometric prediction separate from the saved reconstruction table.
+geometryN = max(2,1+sum(accepted,2));
+savedN = double(p.N_saft(:));
+N_saft = max(2,savedN);
+totalLines = 2*N_saft-1;
+assert(abs(p.dr-dr)<1e-12 && size(p.time_delay,1)==numel(depth_mm), ...
+    'Depth calibration differs from SAFT_param.mat.');
+delaySamples = p.time_delay;
+% Both first neighbors use the center sample across the original one-line band.
+addedPair = savedN==1;
+delaySamples(addedPair,1) = 0;
+active = (1:size(delaySamples,2)) < N_saft;
+delaySamples(~active) = NaN;
 delay_ns = delaySamples*(1e9/fs);
-
-% Compare to the original MAT file before the demo scales or rounds delays.
-savedN = p.N_saft(:);
-if isequal(size(delaySamples),size(p.time_delay)) && ...
-        abs(p.dr-dr)<1e-12 && any(accepted(:))
-    lookup = delaySamples;
-    lookup(~accepted) = 0;
-    fprintf('Max absolute difference from saved delay table: %.3g samples\n', ...
-        max(abs(lookup(:)-p.time_delay(:))));
-end
-fprintf('Geometry N_saft: %d to %d. Saved N_saft: %d to %d.\n', ...
-    min(N_saft),max(N_saft),min(savedN),max(savedN));
+fprintf('Minimum active lines: %d. Added first pair at %d depths.\n', ...
+    min(totalLines),nnz(addedPair));
 assert(all(selectedDepths_mm>=depth_mm(1) & selectedDepths_mm<=depth_mm(end)), ...
     'Select depths within the displayed geometry range.');
 [~,idx] = min(abs(depth_mm-selectedDepths_mm(:).'),[],1);
-disp(table(depth_mm(idx),radius_mm(idx),N_saft(idx),totalLines(idx),savedN(idx), ...
-    'VariableNames',{'Depth_mm','Radius_mm','GeometryN','TotalLines','SavedN'}));
+disp(table(depth_mm(idx),radius_mm(idx),geometryN(idx),N_saft(idx),totalLines(idx),savedN(idx), ...
+    'VariableNames',{'Depth_mm','Radius_mm','GeometryN','EffectiveN','TotalLines','SavedN'}));
 
+% Keep the independent geometric prediction visible alongside the applied table.
+geometryDelay = sign(depth_mm-f).*(distance-abs(depth_mm-f))/dr;
+geometryDelay(addedPair,1) = 0;
+geometryDelay(offset>=geometryN) = NaN;
+geometry_ns = geometryDelay*(1e9/fs);
+figGeometry = plotAperture(depth_mm,geometryN,N_saft,geometryN,geometry_ns,f,idx, ...
+    'Circular PA SAFT | Geometric delays | Zero delay for added neighbors');
+fig = plotAperture(depth_mm,geometryN,N_saft,N_saft,delay_ns,f,idx, ...
+    'Circular PA SAFT | Single-frame delays before scaling | Zero delay for added neighbors');
+exportgraphics(fig,fullfile(folder,'visualize_SAFT_geometry.png'),'Resolution',180);
+
+function fig = plotAperture(depth_mm,geometryN,N_saft,counts,delay_ns,f,idx,plotTitle)
 % Mirror the delays because left and right offsets share the same geometry.
-m = max(N_saft)-1;
+m = max(counts)-1;
 signedOffsets = -m:m;
 profiles = [delay_ns(:,m:-1:1) zeros(size(depth_mm)) delay_ns(:,1:m)];
 fig = figure('Color','w','Position',[50 50 1350 850]);
 layout = tiledlayout(fig,2,2,'TileSpacing','compact','Padding','compact');
-title(layout,'Circular PA SAFT | Geometric aperture and unscaled time delays');
+title(layout,plotTitle);
 blue = [0.05 0.32 0.61];
 orange = [0.82 0.34 0.05];
 ax = nexttile(layout);
 stairs(depth_mm,N_saft,'Color',blue,'LineWidth',1.8);
 hold on;
-stairs(depth_mm,savedN,'--','Color',orange,'LineWidth',1.6);
+stairs(depth_mm,geometryN,'--','Color',orange,'LineWidth',1.2);
 xline(f,':','Focus','HandleVisibility','off');
 xlim(depth_mm([1 end])); grid on;
 xlabel('Depth from transducer (mm)'); ylabel('N_{saft} (center + one side)');
 title('Aperture versus depth');
-legend('Geometry','Saved aperture','Location','northeast','Box','off');
+legend('Single-frame aperture','Geometry with minimum','Location','northeast','Box','off');
 
 ax = nexttile(layout);
 im = imagesc(depth_mm,signedOffsets,profiles.');
@@ -101,7 +113,7 @@ for side = 1:2
             'LineWidth',1.5,'MarkerSize',10,'DisplayName',sprintf('%.2f mm',depth_mm(i)));
     end
     if ~isempty(rows)
-        limit = max(N_saft(rows));
+        limit = max(counts(rows));
         xlim([-limit limit]);
         legend('Location','eastoutside','Box','off');
     end
@@ -109,4 +121,4 @@ for side = 1:2
     xlabel('A-line offset'); ylabel('Delay (ns)');
 end
 set(findall(fig,'Type','axes'),'FontName','Arial','FontSize',12,'Box','on');
-exportgraphics(fig,fullfile(folder,'visualize_SAFT_geometry.png'),'Resolution',180);
+end

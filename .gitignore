@@ -1,7 +1,5 @@
 wire_phantom/
 elastography/
 PA_sum test/
+wire_phantom_linear/
 PA_wirephantom_SAFT_demo_2.m
-
-# Generated wire phantom reconstruction results
-/wire_phantom_linear/
