@@ -1,0 +1,163 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wire phantom | Four reconstructions at 5–25 MHz</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#eff4f7;color:#162f43;font:15px/1.4 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1540px;margin:auto;padding:22px 3vw}header,nav,.row,label,.compact{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row{justify-content:space-between}header small{font-weight:700;color:#276578;font-size:12px;letter-spacing:1.6px}
+h1{font-size:clamp(22px,2.1vw,30px);letter-spacing:-.6px;margin:2px 0 0}h2{font-size:20px;font-weight:650;margin:0}
+#status{padding:6px 12px;background:#d8f2ea;color:#0b6354;font-size:14px;font-weight:650;border-radius:6px}#status.warn{background:#ffe8cd;color:#8a3c00}
+article,nav{margin:14px 0;border:1px solid #d6e1ea;border-radius:10px;background:white;padding:16px 19px}
+nav{gap:11px 20px}label,.compact{gap:6px;font-size:14px;font-weight:600}
+input{accent-color:#13766f}button,select{color:#153850;background:white;cursor:pointer;border:1px solid #c0cdd8;border-radius:5px;padding:6px 8px;font:inherit}
+button:hover,select:hover{background:#eaf5f5}button:disabled,option:disabled{color:#8396a6}#scale{display:inline-block;min-width:40px}
+#scrub{display:block;width:100%;margin:13px 0 12px;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+section{border-top:3px solid var(--col);padding:7px 0 0;color:var(--col);text-align:center;font-weight:650;font-size:clamp(13px,1.1vw,17px)}
+canvas{display:block;margin:8px 0 0;width:100%;height:auto;background:#43576b}.legend{display:inline-block;width:105px;height:11px;background:linear-gradient(to right,black,#f00 37.5%,#ff0 75%,white);margin:0 6px}
+.row,.note,p{font-size:13px;color:#476075;margin:10px 0 4px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:680px}
+td,th{text-align:right;padding:7px 12px;border-bottom:1px solid #e2e9ef}td:first-child,th:first-child{text-align:left;font-weight:650}th{font-size:13px;color:#476075}
+tr:hover td{background:#f4f6fa}.best{color:#005e45;background:#e3f6ed;font-weight:700}#key{white-space:nowrap}
+#plot{display:block;width:100%;min-width:720px;cursor:crosshair;margin-top:3px}#plot text{font-size:13px;fill:#496178}#plot .focus{fill:#956340}
+#methods{display:flex;gap:6px 17px;flex-wrap:wrap;margin:9px 0 2px;font-size:14px;font-weight:600}
+@media(max-width:890px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:13px 2vw}nav,article{padding:12px}section{font-size:14px}}
+@media(max-width:480px){section{font-size:12px}section span{min-height:34px;display:flex;align-items:center;justify-content:center}}
+</style></head>
+<body><main>
+<header><div><small>PHOTOACOUSTICS &nbsp; / &nbsp; WIRE PHANTOM &nbsp; / &nbsp; 5–25 MHz</small>
+<h1>Four reconstructions of the same wire</h1></div><span id="status"></span></header>
+<nav aria-label="Select frame and display settings">
+<label>Frames <select id="subset"></select></label>
+<div class="compact"><button id="back" aria-label="Previous frame">←</button><select id="frames" aria-label="Frame and depth"></select><button id="next" aria-label="Next frame">→</button></div>
+<label>Range <input type="range" id="range" value="50" min="30" max="80" step="5"><span id="scale"></span></label>
+<label><input type="checkbox" id="global">Same reference across frames</label>
+</nav>
+<article>
+<header><h2 id="frameTitle" aria-live="polite"></h2><div id="index"></div></header>
+<input type="range" id="scrub" min="0" step="1" aria-label="Scroll through frames">
+<div class="grid" id="grid"></div>
+<div class="row"><span>Each view spans 2.7 × 2.7 mm around the Peak50-CF maximum. White bar = 0.5 mm. Gray indicates missing data.</span><span id="key"></span></div>
+<div class="note" id="norm"></div>
+<div class="scroll"><table>
+<thead><tr><th>Method</th><th>Axial FWHM (µm)</th><th>Lateral FWHM (µm)</th><th>A-line intervals</th><th>SNR (dB)</th><th>Contrast (dB)</th></tr></thead>
+<tbody id="values"></tbody></table></div>
+<div class="note">* The lateral fit spans fewer than two A-line intervals. Green marks the smallest widths and highest SNR and contrast on usable frames. A dash indicates an unavailable measurement. All measurements use the linear envelope before log compression.</div>
+</article>
+<article>
+<header><h2>Measurements by wire depth</h2><label>Metric <select id="metric"><option value="0">Axial FWHM (µm)</option><option value="1">Lateral FWHM (µm)</option><option value="2">SNR (dB)</option><option value="3">Contrast (dB)</option></select></label></header>
+<div id="methods"></div><div class="scroll"><svg id="plot" aria-label="Measurements by wire depth" role="img" viewBox="0 0 1100 246"></svg></div>
+<div class="note">Select a point to open its frame. Solid dots are usable frames. Hollow dots are flagged for clipped RF or a cropped wire region. Circles with dark outlines mark the current frame. Each dot uses the measured depth.</div>
+</article>
+<p id="details"></p><p>Use ← and → to step through frames. Hold Shift to move ten at a time. The frame menu marks flagged frames with †.</p>
+</main>
+<script>
+const D=__PA_METADATA__;
+D.a=[__PA_IMAGES__];
+const $=s=>document.getElementById(s),colors=['#526175','#7141af','#006fae','#007758'];
+const names=['Conventional','Geometric SAFT-CF','Peak50-CF','Linear-in-dB inverse + Peak50-CF'];
+const columns=['FixedAxial_um','Lateral_um','SNR_dB','Contrast_dB'];
+for(const field of ['frame','pitch','depth','ref','clip','crop','clipLines','line','dx','dy'])if(!Array.isArray(D[field]))D[field]=[D[field]];
+for(const field of [...columns,'UnderTwo','WidthLines'])if(!Array.isArray(D[field][0]))D[field]=[D[field]];
+const fmt=(x,n=2)=>Number.isFinite(x)?x.toFixed(n):'—';
+const clean=i=>!D.clip[i]&&!D.crop[i], all=D.frame.map((_,i)=>i), good=all.filter(clean), flagged=all.filter(i=>!clean(i));
+const choices=[all,good,flagged],labels=['All','Usable','Flagged'];
+$('subset').innerHTML=choices.map((g,i)=>'<option value="'+i+'" '+(g.length?'':'disabled')+'>'+labels[i]+' ('+g.length+')</option>').join('');
+$('grid').innerHTML=names.map((name,i)=>'<section style="--col:'+colors[i]+'"><span>'+name+'</span><canvas width="380" height="380" id="im'+i+'" aria-label="'+name+'"></canvas></section>').join('');
+$('methods').innerHTML=names.map((name,i)=>'<span style="color:'+colors[i]+'">● '+name+'</span>').join('');
+$('details').textContent='All SAFT reconstructions use coherence weighting. The inverse applies a '+fmt(D.slope)+' dB/MHz response model, a 2–42 MHz taper and λ = '+D.lambda+' before Peak50-CF. All four methods use depth compensation and a 5–25 MHz final filter.';
+let group=all,k=Math.max(0,D.frame.indexOf(270)),last=-1,img;
+function refresh(){
+ group=choices[+$('subset').value];
+ if(!group.includes(k))k=group.reduce((a,b)=>Math.abs(D.frame[b]-D.frame[k])<Math.abs(D.frame[a]-D.frame[k])?b:a);
+ $('frames').innerHTML=group.map(i=>'<option value="'+i+'">'+D.frame[i]+' · '+fmt(D.depth[i])+' mm'+(clean(i)?'':' †')+'</option>').join('');
+ $('scrub').max=group.length-1;
+ for(const id of ['back','next','scrub'])$(id).disabled=group.length<=1;
+ draw();
+}
+function paint(){
+ const span=+$('range').value,global=$('global').checked;
+ $('scale').textContent=span+' dB';
+ $('key').innerHTML='−'+span+' dB<span class="legend"></span>0 dB';
+ $('norm').textContent=(global?'One peak reference across all frames and methods.':'One peak reference across the four methods in this frame.')+' Display controls change image brightness only.';
+ if(k!==last){
+  const bytes=atob(D.a[k]);img=new Uint8Array(bytes.length);
+  for(let i=0;i<bytes.length;i++)img[i]=bytes.charCodeAt(i);
+  last=k;
+ }
+ const ref=global?20*Math.log10(D.ref[k]/D.maxRef):0;
+ const w=D.cols,h=D.rows,side=380;
+ const width=2.7/D.pitch[k],height=2.7/D.dz,x0=(w-width)/2+D.dx[k],y0=(h-height)/2+D.dy[k];
+ const sx=Math.max(0,x0),sy=Math.max(0,y0),sw=Math.min(w,x0+width)-sx,sh=Math.min(h,y0+height)-sy;
+ for(let j=0;j<4;j++){
+  const src=document.createElement('canvas');src.width=w;src.height=h;
+  const q=src.getContext('2d'),pix=q.createImageData(w,h),off=j*w*h;
+  for(let i=0;i<w*h;i++){
+   const v=img[off+i],a=Math.max(0,Math.min(1,1+(84*((v-1)/254-1)+ref)/span)),p=i*4;
+   pix.data[p]=v?255*a/.375:67;pix.data[p+1]=v?255*(a-.375)/.375:87;pix.data[p+2]=v?255*(a-.75)/.25:107;pix.data[p+3]=255;
+  }
+  q.putImageData(pix,0,0);
+  const ctx=$('im'+j).getContext('2d');
+  ctx.fillStyle='#43576b';ctx.fillRect(0,0,side,side);
+  if(sw>0&&sh>0)ctx.drawImage(src,sx,sy,sw,sh,(sx-x0)*side/width,(sy-y0)*side/height,sw*side/width,sh*side/height);
+  ctx.fillStyle='#fff';ctx.fillRect(18,354,side*.5/2.7,4);
+ }
+}
+function draw(){
+ const ok=clean(k),pos=group.indexOf(k),h=$('status');
+ $('frames').value=k;$('scrub').value=pos;
+ $('index').textContent=(pos+1)+' of '+group.length+' frames   ·   Shared A-line '+D.line[k];
+ $('frameTitle').textContent='Frame '+D.frame[k]+'   /   '+fmt(D.depth[k])+' mm';
+ h.textContent=ok?'Usable frame':[(D.clip[k]?'Clipped RF on '+D.clipLines[k]+' of 69 A-lines':''),(D.crop[k]?'Cropped wire region':'')].filter(Boolean).join(' · ');
+ h.className=ok?'':'warn';paint();
+ let table='';
+ for(let j=0;j<4;j++){
+  table+='<tr><td style="color:'+colors[j]+'">'+names[j]+'</td>';
+  columns.forEach((col,n)=>{
+   const vals=D[col][k].filter(Number.isFinite),v=D[col][k][j],best=n<2?Math.min(...vals):Math.max(...vals);
+   table+='<td class="'+(ok&&v===best?'best':'')+'">'+fmt(v)+(n===1&&D.UnderTwo[k][j]?'*':'')+'</td>';
+   if(n===1)table+='<td>'+fmt(D.WidthLines[k][j])+'</td>';
+  });
+  table+='</tr>';
+ }
+ $('values').innerHTML=table;chart();
+}
+function chart(){
+ const metric=+$('metric').value,col=columns[metric],data=D[col],vals=group.flatMap(i=>data[i]).filter(Number.isFinite);
+ if(!vals.length){$('plot').innerHTML='<text x="70" y="120">No finite measurements in this group.</text>';return}
+ const lo=Math.min(...vals),hi=Math.max(...vals),log=metric===1&&lo>0&&hi>lo*8;
+ const trans=x=>log?Math.log10(x):x,inv=x=>log?10**x:x;
+ const bottom=trans(lo),top=trans(hi),pad=(top-bottom||1)*.1;
+ const xmin=Math.floor(Math.min(...D.depth)),xmax=Math.max(xmin+1,Math.ceil(Math.max(...D.depth)));
+ const x=d=>74+1006*(d-xmin)/(xmax-xmin),y=v=>205-187*(trans(v)-bottom+pad)/(top-bottom+2*pad);
+ const txt=(x,y,t,align='middle',cls='')=>'<text x="'+x+'" y="'+y+'" class="'+cls+'" text-anchor="'+align+'">'+t+'</text>';
+ let svg='';
+ for(let m=0;m<=4;m++){
+  const z=bottom-pad+(top-bottom+2*pad)*m/4,v=inv(z),yy=y(v);
+  svg+='<path d="M74 '+yy+'H1080" stroke="#dce5ec"/>'+txt(64,yy+5,fmt(v,v<100?1:0),'end');
+ }
+ for(let i=xmin;i<=xmax;i++)svg+=txt(x(i),222,i);
+ svg+=txt(576,242,'Wire depth (mm)'+(log?'    ·    logarithmic vertical axis':''));
+ if(D.focus>=xmin&&D.focus<=xmax)svg+='<path d="M'+x(D.focus)+' 18V205" stroke="#aa764e" stroke-dasharray="4 5"/>'+txt(x(D.focus),13,'Focus','middle','focus');
+ svg+='<path d="M'+x(D.depth[k])+' 18V205" stroke="#264758"/>';
+ const marks=[...group.filter(i=>i!==k),k];
+ for(const i of marks)for(let j=0;j<4;j++){
+  const v=data[i][j];if(!Number.isFinite(v))continue;
+  const selected=i===k, f=clean(i),c=colors[j];
+  svg+='<circle data-i="'+i+'" cx="'+x(D.depth[i]).toFixed(2)+'" cy="'+y(v).toFixed(2)+'" r="'+(selected?5:2.8)+'" fill="'+(f?c:'white')+'" stroke="'+c+'" stroke-width="'+(selected?2:1)+'" opacity="'+(selected?1:.72)+'"><title>Frame '+D.frame[i]+' · '+fmt(D.depth[i])+' mm · '+names[j]+' · '+fmt(v)+(metric<2?' µm':' dB')+(f?'':' · flagged')+'</title></circle>';
+  if(selected)svg+='<circle pointer-events="none" cx="'+x(D.depth[i])+'" cy="'+y(v)+'" r="6.5" stroke="#183044" fill="none"/>';
+ }
+ $('plot').innerHTML=svg;
+}
+function step(delta){ k=group[(group.indexOf(k)+delta%group.length+group.length)%group.length];draw(); }
+$('plot').onclick=event=>{const i=event.target.getAttribute('data-i');if(i!==null){k=+i;draw()}};
+$('subset').onchange=refresh;$('metric').onchange=chart;
+$('frames').onchange=()=>{k=+$('frames').value;draw()};
+$('scrub').oninput=()=>{k=group[+$('scrub').value];draw()};
+$('back').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('range').oninput=paint;$('global').onchange=paint;
+document.addEventListener('keydown',event=>{
+ if(event.altKey||event.ctrlKey||event.metaKey||/INPUT|SELECT/.test(event.target.tagName))return;
+ if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();step((event.key==='ArrowLeft'?-1:1)*(event.shiftKey?10:1))}
+});
+refresh();
+</script>
+</body></html>

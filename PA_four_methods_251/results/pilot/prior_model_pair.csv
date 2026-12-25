@@ -1,0 +1,2 @@
+Base,Test,Group,N,BaseAxial_um,TestAxial_um,DeltaAxial_um,Reduction_pct,Narrower,DeltaLateral_um,NarrowerLateral,BothNarrower,DeltaOwnLine_um,NunderTwo,DeltaSNR_dB,DeltaContrast_dB,SNRbetter,ContrastBetter,PSL_pairs,DeltaPSL_dB,PSL_boundary
+Slope25,Gaussian25,Usable,11,97.4744732032188,127.229448798687,29.7549755954682,-30.5259157784149,0,107.740387632795,2,0,29.7549634788481,6,7.61297005291124,9.1123113701212,11,11,7,3.37936313297837,0

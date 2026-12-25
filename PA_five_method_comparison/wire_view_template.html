@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PA wire phantom | Five reconstructions</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#142f45;font:15px/1.45 "Segoe UI",Arial,sans-serif}
+main{max-width:1620px;margin:auto;padding:28px 3vw}h1{font-size:30px;letter-spacing:-.6px;margin:0 0 6px}
+p{margin:5px 0 16px;color:#435b71}header,nav,.row{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+header small{font-weight:650;font-size:12px;color:#316778;letter-spacing:1.8px}
+nav,article{background:white;border:1px solid #d9e1ea;border-radius:10px;padding:16px 20px;margin:10px 0}
+nav{justify-content:flex-start;gap:12px 22px}label{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+button,select{font:inherit;padding:6px 10px;border-radius:5px;border:1px solid #c7d3dd;background:white;color:#13354b;cursor:pointer}button:hover,select:hover{background:#e5f4f4}
+input{accent-color:#046a76}#scrub{width:100%;margin:13px auto 0}#scale{font-variant-numeric:tabular-nums}
+#status{padding:5px 12px;border-radius:5px;font-weight:600;font-size:14px}
+article{padding:18px 20px}h2{font-size:20px;margin:0;font-weight:600}.scroll{overflow-x:auto}
+.grid{min-width:845px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:17px 0 8px}
+section{text-align:center;font-weight:650;font-size:clamp(13px,1.1vw,18px);border-top:3px solid var(--col);padding-top:8px;color:var(--col)}
+canvas{display:block;width:100%;height:auto;background:#000;margin:8px 0 0}
+.legend{display:inline-block;width:130px;height:10px;background:linear-gradient(to right,black,#f00 37.5%,#ff0 75%,white);margin:0 8px}
+.note{font-size:13px;color:#50697a;margin:10px 0}.row{font-size:13px}
+table{border-collapse:collapse;width:100%;min-width:800px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:8px 13px;border-bottom:1px solid #e1e7ec}th{font-size:13px;color:#476078}td:first-child,th:first-child{text-align:left}td:first-child{font-weight:650}
+tr:hover td{background:#f6f9fd}.win{font-weight:700;background:#e6f6f1;color:#05644c}
+</style>
+<main>
+<header><div><small>PHOTOACOUSTICS &nbsp; / &nbsp; WIRE PHANTOM</small><h1>Five reconstructions on the same wire</h1></div><div id="status"></div></header>
+<nav>
+<label>Final band <select id="band"><option value="5">5–25 MHz</option><option value="0">5–20 MHz</option></select></label>
+<label>Frame <button id="back" aria-label="Previous frame">←</button><select id="frames"></select><button id="next" aria-label="Next frame">→</button></label>
+<label>Range <input type="range" id="range" value="50" step="5" min="30" max="80"><span id="scale"></span></label>
+<label><input type="checkbox" id="global">Use one reference for all frames</label>
+</nav>
+<article><header><h2 id="frameTitle"></h2><div id="index"></div></header>
+<input id="scrub" type="range" aria-label="Select frame" min="0" step="1">
+<div class="scroll"><div class="grid" id="grid"></div></div>
+<div class="row"><span>Each view spans 2.7 × 2.7 mm. All views use the 5–20 MHz Peak50-CF center and the arc length at the wire depth. White bar = 0.5 mm.</span>
+<span id="key"></span></div>
+<div class="note" id="norm"></div>
+<div class="scroll">
+<table><thead><tr><th>Method</th><th>Axial FWHM (µm)</th><th>Lateral FWHM (µm)</th><th>SNR (dB)</th><th>Contrast (dB)</th><th>Peak sidelobe (dB)</th></tr></thead>
+<tbody id="values"></tbody></table></div>
+<div class="note">Green highlights the narrowest widths and highest SNR and contrast on the selected usable frame. * The lateral Gaussian fit spans fewer than two A-line intervals. An em dash indicates an unavailable measurement. Gray pixels fall outside the depth gate.</div>
+</article>
+<p id="details"></p>
+</main>
+<script>
+const D=__PA_PAYLOAD__;
+const $=s=>document.getElementById(s), colors=['#536272','#6942a7','#016eac','#00805e','#bf430d'];
+const columns=['FixedAxial_um','Lateral_um','SNR_dB','Contrast_dB','PSL_dB'];
+for(const k of ['frame','pitch','depth','ref','clip','crop','a','dx','dy'])if(!Array.isArray(D[k]))D[k]=[D[k]];
+for(const k of [...columns,'FixedLine','UnderTwo'])if(!Array.isArray(D[k][0]))D[k]=[D[k]];
+const names=['Conventional','Geometric SAFT-CF','Peak50-CF','Slope + Peak50-CF','Gaussian + Peak50-CF'];
+$('grid').innerHTML=names.map((name,m)=>'<section style="--col:'+colors[m]+'">'+name+'<canvas width=350 height=350 id="im'+m+'" aria-label="'+name+'"></canvas></section>').join('');
+const fmt=(x,n=2)=>Number.isFinite(x)?x.toFixed(n):'—';
+$('frames').innerHTML=D.frame.map((v,k)=>'<option value="'+k+'">'+v+' · '+fmt(D.depth[k])+' mm'+(D.clip[k]||D.crop[k]?' †':'')+'</option>').join('');
+$('scrub').max=D.n-1;
+let k=Math.max(0,D.frame.indexOf(270)),last=-1,img;
+function draw(){
+ const base=+$('band').value, span=+$('range').value, global=$('global').checked;
+ const clean=!D.clip[k]&&!D.crop[k], h=$('status');
+ $('frames').value=k;$('scrub').value=k;$('scale').textContent=span+' dB';
+ $('index').textContent=(k+1)+' of '+D.n+' frames   ·   Shared A-line '+D.FixedLine[k][base];
+ $('frameTitle').textContent='Frame '+D.frame[k]+'   /   '+fmt(D.depth[k])+' mm   /   '+(base?'5–25':'5–20')+' MHz';
+ h.textContent=clean?'Usable frame':(D.clip[k]?'Clipped RF':'Incomplete wire ROI')+' · excluded from summary';
+ h.style.background=clean?'#d9f0eb':'#ffe5cc';h.style.color=clean?'#0d6951':'#9f4200';
+ $('key').innerHTML='−'+span+' dB<span class="legend"></span>0 dB';
+ $('norm').textContent=(global?'One reference across every frame, method and band.':'One reference across all five methods and both bands of this frame.')+' Display range affects the images only. Metrics use the linear envelope.';
+ if(k!==last){img=Uint8Array.from(atob(D.a[k]),s=>s.charCodeAt(0));last=k}
+ const ref=global?20*Math.log10(D.ref[k]/D.maxRef):0;
+ let table='';
+ for(let j=0;j<5;j++){
+  const idx=base+j, w=D.cols, H=D.rows, offset=idx*w*H, ctx=$('im'+j).getContext('2d');
+  const src=document.createElement('canvas');src.width=w;src.height=H;
+  const q=src.getContext('2d'),pix=q.createImageData(w,H);
+  for(let i=0;i<w*H;i++){
+    const v=img[offset+i],a=Math.max(0,Math.min(1,1+(84*((v-1)/254-1)+ref)/span)),p=i*4;
+    pix.data[p]=v?255*a/.375:80;pix.data[p+1]=v?255*(a-.375)/.375:94;pix.data[p+2]=v?255*(a-.75)/.25:107;pix.data[p+3]=255;
+  }
+  q.putImageData(pix,0,0);
+  const width=2.7/D.pitch[k],height=2.7/D.dz;
+  ctx.fillStyle='#000';ctx.fillRect(0,0,350,350);ctx.drawImage(src,(w-width)/2+D.dx[k],(H-height)/2+D.dy[k],width,height,0,0,350,350);
+  ctx.fillStyle='#fff';ctx.fillRect(17,326,350*.5/2.7,4);
+  table+='<tr><td style="color:'+colors[j]+'">'+names[j]+'</td>';
+  columns.forEach((col,n)=>{
+    const vals=D[col][k].slice(base,base+5).filter(Number.isFinite), v=D[col][k][idx],best=n<2?Math.min(...vals):Math.max(...vals);
+    table+='<td class="'+((clean&&v===best&&n!==4)?'win':'')+'">'+fmt(v)+(n===1&&D.UnderTwo[k][idx]?'*':'')+'</td>';
+  }); table+='</tr>'
+ }
+ $('values').innerHTML=table;
+ $('details').textContent='Both inverses use λ = '+D.lambda+' and the 2–42 MHz taper. The slope is −0.75 dB/MHz. The hypothetical Gaussian has center '+D.center+' MHz and σ = '+fmt(D.sigma,3)+' MHz. All SAFT measurements include coherence weighting. † Excluded frames remain available for review.';
+}
+$('frames').onchange=()=>{k=+$('frames').value;draw()};
+$('scrub').oninput=()=>{k=+$('scrub').value;draw()};
+$('back').onclick=()=>{k=(k+D.n-1)%D.n;draw()};
+$('next').onclick=()=>{k=(k+1)%D.n;draw()};
+$('band').onchange=draw;$('range').oninput=draw;$('global').onchange=draw;draw();
+</script></html>

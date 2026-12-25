@@ -1,4 +1,14 @@
 function [results, runDir] = run_wirephantom_SAFT_linear(options)
+% Six-way comparison with axial envelope FWHM as the primary outcome
+%   [R,folder] = run_wirephantom_SAFT_linear(CompareAxial=true); % 50:10:300
+%   run_wirephantom_SAFT_linear(CompareAxial=true,Frames=50:300)
+%   run_wirephantom_SAFT_linear(AxialRun=folder)   % regenerate plots from saved data
+% Conventional PA, geometric SAFT-CF (1x), Peak50-CF, and Peak50-CF
+% preceded by a taper alone or regularized inversion (A 0.005, B 0.015).
+% All six use the same final 5-20 MHz filter and calibrated envelope gain.
+% SaveEnvelopes writes full linear images. RenderFrames saves comparisons.
+% See local function compare_wirephantom_axial for calibration files and measurements.
+%
 % Default: uncompensated conventional PA, geometric SAFT (1x), and Peak50.
 %   [R,folder] = run_wirephantom_SAFT_linear;  % all 251 frames, 50:300
 %   run_wirephantom_SAFT_linear(Frames=[50 153 280],RenderFrames=false)
@@ -50,6 +60,8 @@ function [results, runDir] = run_wirephantom_SAFT_linear(options)
 % BackgroundOffsets=[60 90] means +/-60 through +/-90 A-lines, inclusive.
 % BackgroundHalfDepth=36 means +/-36 samples (+/-0.30 mm).
 arguments
+    options.AxialRun (1,1) string = ""
+    options.CompareAxial (1,1) logical = false
     options.LegacyIdeal (1,1) logical = false
     options.UseCF (1,1) logical = false
     options.CompareApertures (1,1) logical = false
@@ -67,6 +79,18 @@ arguments
 end
 here = fileparts(mfilename('fullpath'));
 apertureMode = options.CompareApertures || strlength(options.ComparisonRun)>0;
+if strlength(options.AxialRun)>0
+    [results,runDir]=compare_wirephantom_axial(options.AxialRun);
+    return
+end
+if options.CompareAxial
+    assert(~apertureMode && ~options.LegacyIdeal && ~options.UseCF && ...
+        isempty(options.DelayMultiplier) && options.MaxNeighborsPerSide==250, ...
+        'CompareAxial uses fixed beamformers and cannot be combined with other modes.');
+    if isempty(options.Frames), options.Frames=50:10:300; end
+    [results,runDir]=compare_wirephantom_axial(here,options);
+    return
+end
 assert(~(apertureMode && options.LegacyIdeal),'Choose a single comparison mode.');
 if isempty(options.DelayMultiplier)
     options.DelayMultiplier = 1;
@@ -2309,4 +2333,451 @@ for m=1:3
 end
 exportgraphics(fig,fullfile(runDir,'reconstructions',sprintf('frame_%03d.png',T.Frame(1))), ...
     'Resolution',135);
+end
+
+function [R,out]=compare_wirephantom_axial(here,opt)
+% Run through run_wirephantom_SAFT_linear(CompareAxial=true).
+% To regenerate plots, use run_wirephantom_SAFT_linear(AxialRun=runFolder).
+% Inputs: 112221PAUS.bin, SAFT_param*.mat, PA_filter.mat, and frozen
+% gain/ROI files in wire_phantom_linear/envelope_gain/20261224_172740_720.
+% Each output env is [A-line, valid fast-time sample, method]. All metrics
+% use linear, gain-corrected envelopes. Only the displays are log-compressed.
+% The depth-independent magnitude proxy is the same as in the lambda sweep.
+% Kou et al., Photoacoustics 39 (2024) 100640, Sec. 3.2, pp. 6-7.
+% The approximate PA spectral slope includes source and system effects.
+% Phase is preserved. No second division by i*omega.
+if nargin==1
+    out=here; D=load(fullfile(out,'results.mat'),'R'); R=D.R;
+    plotAxialComparison(R,out,true);
+    return
+end
+root=fullfile(here,'wire_phantom_linear');
+src=fullfile(root,'envelope_gain','20261224_172740_720');
+S=load(fullfile(src,'source_settings.mat'),'cfg','peak50','geometry');
+c=S.cfg; c.inputFile=fullfile(opt.DataFolder,'112221PAUS.bin');
+c.Frames=opt.Frames; c.passband_Hz=[5 20]*1e6; c.displayRange_dB=50;
+c.BackgroundOffsets=opt.BackgroundOffsets; c.BackgroundHalfDepth=opt.BackgroundHalfDepth;
+assert(c.BackgroundOffsets(1)>c.roiHalfWidth && diff(c.BackgroundOffsets)>0 && ...
+    c.BackgroundOffsets(2)<c.lines/2,'Select side ROIs outside the wire region.');
+assert(c.RFHalfWindow==opt.RFHalfWindow,'Keep the calibrated RF window for clipping checks.');
+assert(isfile(c.inputFile),'Cannot find the recorded wire acquisition.');
+G=load(fullfile(src,'calibration.mat'),'C','valid','methods');
+roi=readtable(fullfile(src,'paired_amplitudes.csv'),'VariableNamingRule','preserve');
+Q=load(fullfile(here,'SAFT_param.mat'),'SAFT_param'); geo=Q.SAFT_param;
+assert(isequaln(geo.N_saft,S.geometry.N_saft) && isequaln(geo.time_delay,S.geometry.time_delay));
+Q=load(fullfile(here,'SAFT_param_peak50.mat'),'SAFT_param'); p=Q.SAFT_param;
+assert(isequaln(p.N_saft,S.peak50.N_saft) && isequaln(p.time_delay,S.peak50.time_delay));
+F=load(fullfile(here,'PA_filter.mat'),'filter');
+kernel=fir2(F.filter.n,F.filter.f,F.filter.m);
+assert(numel(kernel)==261 && max(abs(kernel(:).'-fir2(260,[0 5 5 20 20 90]/90,[0 0 1 1 0 0])))<1e-10,...
+    'Expected 5-20 MHz Filter A at 180 MHz.');
+valid=double(G.valid(:).'); z=valid*c.dz_mm;
+assert(c.fs_Hz==180e6 && c.lines==1000 && c.depthSamples==2500 && ...
+    isequal(valid,double(c.validDepth(:).')) && isequal(valid,p.Nsz+1:p.Nez-1));
+gainCF=double(G.C.gain(:,string(G.methods)=="Peak50_CF")).';
+gainPA=double(G.C.gain(:,string(G.methods)=="Conventional")).';
+gainGeo=double(G.C.gain(:,string(G.methods)=="Geometric_CF")).';
+assert(all([numel(gainCF),numel(gainPA),numel(gainGeo)]==numel(valid)));
+frames=opt.Frames(:); n=numel(frames);
+[ok,ix]=ismember(frames,roi.Frame);
+assert(n>0 && all(ok) && numel(unique(frames))==n,'Use distinct frames from 50:300.');
+roi=roi(ix,:);
+M=makeInverse(c.fs_Hz,8192,[0.005 0.015]);
+methods=["Conventional","GeometricCF","Peak50","BandOnly","OptionA","OptionB"];
+labels=["Conventional","Geometric CF","Peak50-CF","Bandpass only","A  (0.005)","B  (0.015)"];
+c.methodNames=methods; c.beamformer='Conventional or SAFT-CF with frozen envelope gain';
+nm=numel(methods); nv=numel(valid);
+out=fullfile(root,'axial_comparison',char(datetime('now','Format','yyyyMMdd_HHmmss_SSS')));
+assert(~isfolder(out)); mkdir(out);
+if opt.SaveEnvelopes, mkdir(fullfile(out,'frames')); end
+copyfile(fullfile(here,'run_wirephantom_SAFT_linear.m'),fullfile(out,'run_wirephantom_SAFT_linear.m.txt'));
+fprintf('Output folder %s\n',out);
+offsets=(-c.roiHalfWidth:c.roiHalfWidth).'; ds=-c.roiHalfDepth:c.roiHalfDepth;
+R=struct('options',opt,'frame',frames,'methods',methods,'labels',labels,'valid',valid, ...
+    'z_mm',z,'sampleDepth_mm',(1:c.depthSamples)*c.dz_mm,'gainCF',gainCF,'gainPA',gainPA,...
+    'geometry',geo,'gainGeo',gainGeo,'peak50',p,'kernel',kernel,'model',M,'cfg',c,'offsets',offsets,'ds',ds);
+R.depth_mm=roi.CenterSample*c.dz_mm;
+R.centerLine=roi.CenterLine; R.centerSample=roi.CenterSample;
+R.clip=logical(roi.Clip69); R.crop=logical(roi.CroppedROI);
+R.clean=~(R.clip | R.crop);
+R.roi=nan(numel(offsets),numel(ds),n,nm,'single');
+R.axial=nan(nv,n,nm,'single'); R.profile=nan(numel(offsets),n,nm);
+R.gauss=R.profile; R.maxEnv=zeros(n,nm);
+R.fixedAxial=R.axial;
+storeRows=cell(n,nm);
+fid=fopen(c.inputFile,'r','ieee-be'); assert(fid>=0);
+finish=onCleanup(@()fclose(fid));
+for k=1:n
+    f=frames(k);
+    assert(fseek(fid,(f-1)*c.lines*8192*2,'bof')==0);
+    [u,num]=fread(fid,[8192 c.lines],'*uint16');
+    assert(num==8192*c.lines);
+    raw=double(u(1:c.depthSamples,:)).'/32768-1; clear u
+    raw(:,1:200)=0; % same initial blanking as the archived workflow
+    sample=roi.CenterSample(k); line=roi.CenterLine(k);
+    check=raw(mod(line-1+(-34:34),c.lines)+1,sample+(-c.RFHalfWindow:c.RFHalfWindow));
+    hit=any(check==-1 | check==32767/32768,'all');
+    assert(hit==R.clip(k),'Unexpected clipping flag for frame %d.',f);
+    [band,xa,xb]=invertEachLine(raw,M);
+    env=zeros(c.lines,nv,nm,'single');
+    for j=1:nm
+        rf=zeros(c.lines,c.depthSamples);
+        switch j
+            case 1
+                rf(:,valid)=raw(:,valid); g=gainPA;
+            case 2
+                rf(:,valid)=saftCF(raw,geo,valid); g=gainGeo;
+            otherwise
+                if j==3, x=raw;
+                elseif j==4, x=band;
+                elseif j==5, x=xa;
+                else, x=xb;
+                end
+                rf(:,valid)=saftCF(x,p,valid); g=gainCF;
+        end
+        y=conv2(rf,kernel(:).','same');
+        full=abs(hilbert(y.')).';
+        e=full(:,valid).*g; % signed RF -> Hilbert -> depth gain, no scaling
+        assert(all(isfinite(e),'all') && max(e,[],'all')>0);
+        env(:,:,j)=single(e);
+        R.maxEnv(k,j)=max(e,[],'all');
+        [r,patch,pr,curve,tr]=measureAxialWire(e,k,j,R);
+        R.roi(:,:,k,j)=single(patch); R.axial(:,k,j)=single(tr);
+        R.profile(:,k,j)=pr; R.gauss(:,k,j)=curve;
+        storeRows{k,j}=r;
+    end
+    % Hold lateral position fixed so that shifting one line cannot mimic
+    % axial sharpening. Pick the local maximum within the same depth ROI.
+    refLine=storeRows{k,3}.PeakLine;
+    cols=find(abs(valid-sample)<=c.roiHalfDepth);
+    for j=1:nm
+        y=double(env(refLine,:,j)).';
+        [~,idx]=max(y(cols)); iz=cols(idx);
+        R.fixedAxial(:,k,j)=single(y);
+        storeRows{k,j}.FixedLine=refLine;
+        storeRows{k,j}.FixedSample=valid(iz);
+        storeRows{k,j}.FixedAxial_um=axialWidth(y,iz,c.dz_mm);
+        storeRows{k,j}.FixedEdge=ismember(iz,cols([1 end]));
+    end
+    if opt.SaveEnvelopes
+        frame=f;
+        save(fullfile(out,'frames',sprintf('frame_%03d.mat',f)), ...
+            'frame','methods','env','valid','z','-v7','-nocompression');
+    end
+    clear env x y rf raw e full band xa xb
+    fprintf('%2d/%d  frame %3d  %5.2f mm   axial FWHM (um) %s\n', ...
+        k,n,f,R.depth_mm(k),mat2str(cellfun(@(r)r.Axial_um,storeRows(k,:)),4));
+end
+clear finish
+T=struct2table(vertcat(storeRows{:}));
+R.globalPeak=max(R.maxEnv,[],'all');
+R.measurements=T; R.summary=summarizeResults(T,methods,c.focalDepth_mm);
+save(fullfile(out,'results.mat'),'R','-v7.3');
+writetable(T,fullfile(out,'measurements.csv'));
+writetable(R.summary,fullfile(out,'summary.csv'));
+U=table(M.freq_MHz(:),M.H(M.bin).',M.W(M.bin).',M.regA(M.bin).',M.regB(M.bin).',...
+    'VariableNames',{'MHz','Magnitude','Taper','GainA','GainB'});
+writetable(U,fullfile(out,'frequency_response.csv'));
+disp(R.summary(R.summary.Set=="Clean" & R.summary.Against=="Peak50", ...
+    {'Method','N','Axial_um','Delta_Axial_um','Delta_FixedAxial_um','Lateral_um','SNR_dB','Contrast_dB'}));
+plotAxialComparison(R,out,opt.RenderFrames);
+fprintf('Saved %s\n',out);
+end
+
+
+function M=makeInverse(fs,n,lambda)
+% Even real Fourier multipliers preserve the recorded phase. The dB slope
+% is descriptive, not an independent calibration of the electronics.
+f=min(0:n-1,n-(0:n-1))*(fs/1e6/n);
+bin=find(f>=2 & f<=42 & (0:n-1)<=n/2);
+H=zeros(size(f)); use=f>=2 & f<=42;
+H(use)=10.^((-30/40)*(f(use)-2)/20);
+W=zeros(size(f)); W(f>=5 & f<=36)=1;
+lo=f>2 & f<5; hi=f>36 & f<42;
+W(lo)=sin(pi*(f(lo)-2)/6).^2;
+W(hi)=cos(pi*(f(hi)-36)/12).^2;
+regA=W.*H./(H.^2+lambda(1)); regB=W.*H./(H.^2+lambda(2));
+assert(max(abs(regA(2:end)-fliplr(regA(2:end))))<1e-12);
+M=struct('freq_MHz',f(bin),'bin',bin,'H',H,'W',W,'regA',regA,'regB',regB,...
+    'lambda',lambda,'fs_Hz',fs,'nfft',n,'slope_dB_MHz',-0.75,'edges_MHz',[2 5 36 42]);
+end
+
+function [b,x,d]=invertEachLine(raw,M)
+% Batched one-dimensional FFT along fast time. No mixing between A-lines.
+[nl,nt]=size(raw); assert(M.nfft>=2*nt);
+b=zeros(size(raw)); x=b; d=b;
+for a=1:100:nl
+    rows=a:min(a+99,nl);
+    Y=fft(raw(rows,:),M.nfft,2);
+    v=ifft(Y.*M.W,[],2,'symmetric'); b(rows,:)=v(:,1:nt);
+    v=ifft(Y.*M.regA,[],2,'symmetric'); x(rows,:)=v(:,1:nt);
+    v=ifft(Y.*M.regB,[],2,'symmetric'); d(rows,:)=v(:,1:nt);
+end
+end
+
+function weighted=saftCF(x,p,v)
+% Reuse the existing time shifts once, with one-way PA delays in samples.
+r=v(:)-p.Nsz; K=double(p.N_saft(r))-1; K=K(:);
+s=x(:,v); power=s.^2;
+lines=(0:size(x,1)-1).';
+for k=1:max(K)
+    use=find(K>=k);
+    src=round(v(use).'+p.time_delay(r(use),k));
+    assert(all(src>=1 & src<=size(x,2)));
+    a=x(mod(lines-k,size(x,1))+1,src);
+    b=x(mod(lines+k,size(x,1))+1,src);
+    s(:,use)=s(:,use)+a+b;
+    power(:,use)=power(:,use)+a.^2+b.^2;
+end
+N=(2*K+1).';
+cf=s.^2./(N.*power); cf(power==0)=0;
+weighted=(s./N).*cf;
+end
+
+function [r,patch,profile,curve,y]=measureAxialWire(e,k,j,R)
+c=R.cfg; z=R.z_mm; v=R.valid;
+sample=R.centerSample(k); center=R.centerLine(k);
+offset=R.offsets;
+lines=mod(center-1+offset,c.lines)+1;
+b=c.BackgroundOffsets(1):c.BackgroundOffsets(2);
+side=mod(center-1+[-fliplr(b) b],c.lines)+1;
+wire=abs(v-sample)<=c.roiHalfDepth;
+noise=e(side,abs(v-sample)<=c.BackgroundHalfDepth);
+patch=nan(numel(offset),numel(R.ds)); patch(:,ismember(sample+R.ds,v))=e(lines,wire);
+[profile,ix]=max(e(lines,wire),[],2);
+[pk,li]=max(profile); cols=find(wire);
+iz=cols(ix(li)); y=e(lines(li),:).';
+pitch=(c.radius_mm+z(iz))*c.dTheta;
+[model,gof,info]=fit(offset,profile/pk,'gauss1');
+curve=pk*model(offset);
+width=2*sqrt(log(2))*abs(model.c1);
+ax=axialWidth(y,iz,c.dz_mm);
+r=struct;
+r.Frame=R.frame(k); r.Method=R.methods(j); r.Depth_mm=R.depth_mm(k);
+r.Clipped=R.clip(k); r.Cropped=R.crop(k); r.Clean=R.clean(k);
+r.PeakLine=lines(li); r.PeakSample=v(iz); r.PeakDepth_mm=z(iz); r.Peak=pk;
+r.PeakOnEdge=ismember(li,[1,numel(lines)]) || ismember(iz,cols([1 end]));
+r.Lateral_um=width*pitch*1000; r.Axial_um=ax;
+r.WidthLines=width; r.UnderTwo=width<2; r.FitR2=gof.rsquare; r.Converged=info.exitflag>0;
+r.SNR_dB=20*log10(pk/max(std(noise(:)),eps));
+r.Contrast_dB=20*log10(pk/max(mean(noise(:)),eps));
+r.LineSNR_dB=20*log10(pk/max(std(y(~wire)),eps));
+r.LineContrast_dB=20*log10(pk/max(mean(y(~wire)),eps));
+r.Tail_dB=10*log10(sum(y(abs(v-v(iz))>24 & abs(v-v(iz))<=48).^2)/sum(y(abs(v-v(iz))<=24).^2));
+end
+
+function ax=axialWidth(y,iz,dz)
+% Closest half-amplitude crossings around peak on the linear PA envelope.
+pk=y(iz);
+a=find(y(1:iz)<pk/2,1,'last'); b=find(y(iz:end)<pk/2,1,'first')+iz-1;
+ax=NaN;
+if ~isempty(a) && ~isempty(b)
+    left=a+(pk/2-y(a))/(y(a+1)-y(a));
+    right=b-1+(y(b-1)-pk/2)/(y(b-1)-y(b));
+    ax=(right-left)*dz*1000;
+end
+end
+
+function U=summarizeResults(T,methods,focus)
+U=table;
+for group=["All","Clean","Clipped","PreClean","PostClean"]
+    base=T(T.Method==methods(3),:);
+    switch group
+        case "Clean", keep=base.Clean;
+        case "Clipped", keep=base.Clipped;
+        case "PreClean", keep=base.Clean & base.Depth_mm<focus;
+        case "PostClean", keep=base.Clean & base.Depth_mm>=focus;
+        otherwise, keep=true(height(base),1);
+    end
+    if ~any(keep), continue; end
+    for j=1:numel(methods)
+        A=T(T.Method==methods(j),:);
+        controls=3;
+        if j>=5, controls=[3 4]; end
+        for q=controls
+            C=T(T.Method==methods(q),:); assert(isequal(C.Frame,A.Frame));
+            r=struct('Set',group,'Method',methods(j),'Against',methods(q),'N',nnz(keep));
+            for name=["Axial_um","FixedAxial_um","Lateral_um","SNR_dB","Contrast_dB","Tail_dB","LineSNR_dB","LineContrast_dB"]
+                u=A.(name)(keep); v=C.(name)(keep);
+                r.(name)=median(u,'omitnan');
+                r.("Delta_"+name)=median(u-v,'omitnan');
+            end
+            r.NarrowerLateral=nnz(A.Lateral_um(keep)<C.Lateral_um(keep));
+            r.NarrowerAxial=nnz(A.Axial_um(keep)<C.Axial_um(keep));
+            r.NarrowerFixed=nnz(A.FixedAxial_um(keep)<C.FixedAxial_um(keep));
+            r.SNRWins=nnz(A.SNR_dB(keep)>C.SNR_dB(keep));
+            r.UnderTwo=nnz(A.UnderTwo(keep));
+            r.FitFailures=nnz(~A.Converged(keep)); r.Edges=nnz(A.PeakOnEdge(keep));
+            r.InvalidAxial=nnz(~isfinite(A.Axial_um(keep)));
+            U=[U;struct2table(r)]; %#ok<AGROW>
+        end
+    end
+end
+end
+
+function plotAxialComparison(R,out,renderFrames)
+% All six images have the same absolute dB reference over the entire run.
+% Only the 1D traces in the profile plot use individual peak scaling.
+T=R.measurements; n=numel(R.frame); nm=numel(R.methods);
+assert(isequal(T.Frame,repmat(R.frame,nm,1)));
+width=reshape(T.Axial_um,n,nm);
+fixed=reshape(T.FixedAxial_um,n,nm);
+colors=[.40 .45 .51; .52 .32 .72; .02 .32 .62; .66 .49 .08; .91 .24 .10; .00 .56 .44];
+% Representative depths selected in advance, with a fallback for subsets.
+[~,pick]=ismember([290 260 100],R.frame); pick=pick(pick>0);
+if isempty(pick)
+    [~,order]=sort(R.depth_mm);
+    pick=order(unique(round(linspace(1,n,min(3,n)))));
+end
+drawWirePanels(R,pick,width,fullfile(out,'wire_comparison.png'));
+drawWireDepth(R,width,fixed,colors,out);
+drawWireProfiles(R,fixed,colors,out);
+if ~renderFrames, return; end
+panelDir=fullfile(out,'reconstructions');
+if ~isfolder(panelDir), mkdir(panelDir); end
+imageDir=fullfile(out,'full_images');
+if R.options.SaveEnvelopes && ~isfolder(imageDir), mkdir(imageDir); end
+for k=1:n
+    file=sprintf('frame_%03d',R.frame(k));
+    drawWirePanels(R,k,width,fullfile(panelDir,[file '.png']));
+    if R.options.SaveEnvelopes
+        D=load(fullfile(out,'frames',[file '.mat']),'env','frame');
+        assert(D.frame==R.frame(k));
+        for j=1:nm
+            % Native polar image. Rows increase in depth, columns in A-line.
+            dr=R.cfg.displayRange_dB;
+            db=20*log10(max(D.env(:,:,j).'/R.globalPeak,10^(-dr/20)));
+            img=uint8(255*(1+db/dr));
+            imwrite(img,fullfile(imageDir,sprintf('%s_%s.png',file,R.methods(j))));
+        end
+        clear D
+    end
+    fprintf('Saved six images for frame %d (%d/%d)\n',R.frame(k),k,n);
+end
+end
+
+function drawWirePanels(R,pick,width,path)
+% Use one calibrated center for all methods, with the horizontal scale
+% converted to arc length at the wire. Leave cropped samples blank.
+m=numel(pick); nm=numel(R.methods);
+h=162+224*m;
+fig=figure('Visible','off','Color','w','Position',[20 30 1590 h]);
+done=onCleanup(@()close(fig));
+colormap(fig,gray(256));
+dr=R.cfg.displayRange_dB;
+wireText(fig,[.012 1-46/h .975 40/h],'Wire phantom   |   Axial FWHM in \mum',17,'bold','left');
+wireText(fig,[.012 1-76/h .98 32/h],sprintf([ ...
+    'Common display range  -%d to 0 dB     /     Horizontal: lateral offset (mm)     /     ' ...
+    'Vertical: depth offset (mm)     /     Columns 4-6 use Peak50-CF'],dr),11,'normal','left');
+for j=1:nm
+    x0=139+(j-1)*240;
+    wireText(fig,[x0/1590 1-114/h 221/1590 31/h],char(R.labels(j)),12,'bold','center');
+    for row=1:m
+        k=pick(row); y0=h-(117+224*(row-1)+160);
+        ax=axes(fig,'Units','pixels','Position',[x0 y0 221 160]);
+        z=R.ds*R.cfg.dz_mm;
+        x=R.offsets*(R.cfg.radius_mm+R.depth_mm(k))*R.cfg.dTheta;
+        e=double(R.roi(:,:,k,j)).';
+        db=20*log10(max(e/R.globalPeak,10^(-dr/20)));
+        im=imagesc(ax,x,z,db,[-dr 0]); im.AlphaData=isfinite(e);
+        set(ax,'XLim',[-1.5 1.5],'YLim',[-.35 .35],'YDir','reverse', ...
+            'XTick',[-1 0 1],'YTick',[-.3 0 .3],'Color',[.88 .90 .93],...
+            'Box','off','TickLength',[0 0],'FontSize',10,'XColor',[.25 .3 .35],'YColor',[.25 .3 .35]);
+        if j>1, ax.YTickLabel={}; end
+        if j==1
+            flag=''; if R.clip(k), flag='Clipped'; elseif R.crop(k), flag='Cropped'; end
+            wireText(fig,[0 (y0+86)/h 91/1590 31/h],sprintf('F%d',R.frame(k)),12,'bold','center');
+            wireText(fig,[0 (y0+57)/h 91/1590 31/h],sprintf('%.2f mm',R.depth_mm(k)),10,'normal','center');
+            wireText(fig,[0 (y0+28)/h 91/1590 29/h],flag,10,'normal','center');
+        end
+        wireText(fig,[x0/1590 (y0-55)/h 221/1590 30/h],sprintf('%.1f',width(k,j)),12,'bold','center');
+    end
+end
+wireText(fig,[.012 1/h .98 33/h], ...
+    'A and B denote regularized inversion. Bandpass only uses the same taper. All six use the final 5-20 MHz filter and depth gain.',10,'normal','left');
+exportgraphics(fig,path,'Resolution',125,'BackgroundColor','white');
+end
+
+function wireText(fig,pos,str,sz,weight,align)
+annotation(fig,'textbox',pos,'String',str,'Interpreter','tex','EdgeColor','none',...
+    'FontName','Arial','FontSize',sz,'FontWeight',weight,'Color',[.09 .17 .25],...
+    'HorizontalAlignment',align,'VerticalAlignment','middle','Margin',0);
+end
+
+function drawWireDepth(R,width,fixed,C,out)
+T=R.measurements; n=numel(R.frame); nm=numel(R.methods);
+[z,order]=sort(R.depth_mm); clean=R.clean(order);
+edge=[min(z)-.5 max(z)+.5];
+Y={width, fixed-fixed(:,3),reshape(T.SNR_dB,n,nm),reshape(T.Contrast_dB,n,nm)};
+titles={'Axial FWHM at each peak','Fixed A-line change from Peak50-CF','Signal-to-noise ratio','Contrast'};
+units={'FWHM (\mum)','FWHM difference (\mum)','SNR (dB)','Contrast (dB)'};
+fig=figure('Visible','off','Color','w','Position',[10 10 1440 875]);
+done=onCleanup(@()close(fig));
+t=tiledlayout(fig,2,2,'TileSpacing','compact','Padding','compact');
+title(t,'Six reconstructions across wire depth','FontSize',18);
+subtitle(t,sprintf('%d of %d frames have unclipped RF and a complete ROI.   Faint crosses mark excluded frames.   Vertical line marks focus.',nnz(clean),n),'FontSize',12);
+for q=1:4
+    ax=nexttile(t); hold(ax,'on'); grid(ax,'on'); box(ax,'off');
+    vals=Y{q}(order,:); pens=gobjects(1,nm);
+    use=1:nm;
+    if q==2
+        use=4:6;
+        yline(ax,0,'-','Color',C(3,:),'LineWidth',1.4);
+    end
+    if R.cfg.focalDepth_mm>=edge(1) && R.cfg.focalDepth_mm<=edge(2)
+        xline(ax,R.cfg.focalDepth_mm,'--','Color',[.50 .55 .60]);
+    end
+    for j=use
+        y=vals(:,j);
+        plot(ax,z(~clean),y(~clean),'x','Color',C(j,:)*.47+.53,'MarkerSize',7,'LineWidth',1.2);
+        y(~clean)=NaN;
+        pens(j)=plot(ax,z,y,'-o','Color',C(j,:),'LineWidth',1.7,'MarkerSize',5,'MarkerFaceColor',C(j,:));
+    end
+    set(ax,'XLim',edge,'FontSize',11,'GridAlpha',.13);
+    xlabel(ax,'Wire depth (mm)'); ylabel(ax,units{q});
+    title(ax,titles{q},'FontSize',13);
+    if q==1
+        lg=legend(ax,pens,R.labels,'Orientation','horizontal','Box','off','FontSize',11);
+        lg.Layout.Tile='south';
+    end
+end
+exportgraphics(fig,fullfile(out,'metrics_by_depth.png'),'Resolution',130);
+end
+
+function drawWireProfiles(R,fixed,C,out)
+% Same A-line and same depth origin (Peak50 maximum). Display relative
+% amplitudes to inspect widths independent of the spectral gain.
+n=numel(R.frame); nm=numel(R.methods);
+sample=reshape(R.measurements.FixedSample,n,nm);
+ids=find(R.clean);
+if isempty(ids), ids=1:n; end
+pick=[];
+for requested=[9.45 17.66]
+    [~,q]=min(abs(R.depth_mm(ids)-requested));
+    pick(end+1)=ids(q); %#ok<AGROW>
+end
+pick=unique(pick,'stable');
+fig=figure('Visible','off','Color','w','Position',[10 10 1330 540]);
+done=onCleanup(@()close(fig));
+t=tiledlayout(fig,1,numel(pick),'TileSpacing','compact','Padding','compact');
+title(t,'Axial profiles on the same A-line','FontSize',18);
+subtitle(t,'Peak-scaled linear envelopes for width comparison.   The dotted line marks half amplitude.   Widths are in \mum.','FontSize',12);
+for k=pick
+    ax=nexttile(t); hold(ax,'on'); grid(ax,'on');
+    yline(ax,.5,':','Color',[.18 .22 .27],'LineWidth',1.5);
+    x=(R.valid-sample(k,3))*R.cfg.dz_mm*1000;
+    pens=gobjects(1,nm);
+    for j=1:nm
+        y=double(R.fixedAxial(:,k,j));
+        y=y/y(R.valid==sample(k,j));
+        pens(j)=plot(ax,x,y,'Color',C(j,:),'LineWidth',1.8);
+        if j==6, pens(j).LineStyle='--'; end
+    end
+    set(ax,'XLim',[-235 335],'YLim',[0 1.09],'FontSize',11,'GridAlpha',.12);
+    xlabel(ax,'Depth from Peak50-CF peak (\mum)'); ylabel(ax,'Relative envelope');
+    title(ax,sprintf('Frame %d   /   %.2f mm   /   A-line %d',R.frame(k),R.depth_mm(k),R.measurements.FixedLine(k)));
+    legend(ax,pens,R.labels+"   "+compose('%.1f',fixed(k,:)), ...
+        'Location','northeast','Box','off','FontSize',9);
+end
+exportgraphics(fig,fullfile(out,'axial_profiles.png'),'Resolution',130);
 end

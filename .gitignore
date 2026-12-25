@@ -3,3 +3,9 @@ elastography/
 PA_sum test/
 wire_phantom_linear/
 PA_wirephantom_SAFT_demo_2.m
+
+# Generated PA reconstruction arrays and interactive viewers
+PA_four_methods_251/results/wire_results.mat
+PA_four_methods_251/results/browse_wire.html
+PA_five_method_comparison/results/wire_results.mat
+PA_five_method_comparison/results/browse_wire.html
