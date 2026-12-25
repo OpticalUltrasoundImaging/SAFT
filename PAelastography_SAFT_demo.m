@@ -1,3 +1,11 @@
+% Peak50 SAFT-CF filter comparison on one archived PA elastography frame.
+% Default: rows 1:3 of kernels and slices 1:3 of env and envComp are
+% baseline (9-22.5 MHz), default A (5-20 MHz), and C (5-25 MHz).
+% rf is one signed CF-weighted frame. Only the FIR passband changes.
+% The same wire-calibrated envelope gain is used for all three filters.
+% Set compareFilters=false to restore the earlier comparison described below.
+compareFilters = true;
+%
 % Compare the same PA frame before and after wire-derived envelope gain.
 % Archive label 1200 matches a local frame by its stored RF. To select a
 % local frame directly, set requestedFrame to an index from 1 to 21.
@@ -69,10 +77,13 @@ assert(isequal(double(W.valid(:)),valid(:)) && max(abs(W.z_mm(:)-depth_mm))<1e-1
     S.cfg.lines==meta.linesPerTurn && S.cfg.depthSamples==meta.depthSamples && ...
     S.cfg.radius_mm==rp && S.cfg.fs_Hz==fs && S.cfg.soundSpeed_m_s==vs, ...
     'The wire gain belongs to a different depth or acquisition grid.');
-assert(numel(kernel)==numel(S.kernel) && max(abs(kernel(:)-S.kernel(:)))<1e-10 && ...
+% The gain was calibrated at 9-22.5 MHz and held fixed in the filter trial.
+% Verify that reference separately from the new PA_filter.mat default.
+baselineKernel = fir2(filter.n,[0 .1 .1 .25 .25 1],filter.m);
+assert(numel(baselineKernel)==numel(S.kernel) && max(abs(baselineKernel(:)-S.kernel(:)))<1e-10 && ...
     isequaln(geometry.N_saft,S.geometry.N_saft) && isequaln(geometry.time_delay,S.geometry.time_delay) && ...
     isequaln(peak50.N_saft,S.peak50.N_saft) && isequaln(peak50.time_delay,S.peak50.time_delay), ...
-    'Check the saved wire calibration against the current FIR and beamforming tables.');
+    'Check the saved wire calibration against the baseline FIR and beamforming tables.');
 [found,columns] = ismember(string(methodNames),string(W.methods));
 assert(all(found) && numel(unique(columns))==numel(methodNames),'Wire gain methods do not match.');
 gain = double(W.C.gain(:,columns));
@@ -99,14 +110,92 @@ assert(isequal(size(PA_input),[meta.linesPerTurn meta.depthSamples]) && ...
 fprintf('%d input samples at the ADC limit inside the reconstruction gate.\n', ...
     sourceInfo.adcLimitSamples);
 stamp = char(datetime('now','Format','yyyyMMdd_HHmmss_SSS'));
+runType = 'envelope_gain';
+if compareFilters, runType = 'peak50_filters'; end
 BackupFolder = fullfile(comparisonRoot, ...
-    sprintf('envelope_gain_%d_local%02d_%s',requestedFrame,filenumber,stamp));
+    sprintf('%s_%d_local%02d_%s',runType,requestedFrame,filenumber,stamp));
 [ok,msg,id] = mkdir(BackupFolder);
 assert(ok && isempty(id),'Cannot create comparison folder. %s',msg);
 fprintf('Output folder: %s\n',BackupFolder);
 copyfile([mfilename('fullpath') '.m'],fullfile(BackupFolder,'PAelastography_SAFT_demo.m.txt'));
 
 copyfile(gainFile,fullfile(BackupFolder,'wire_calibration.mat'));
+
+%% Default comparison: one Peak50-CF RF frame, three FIR filters, one gain.
+if compareFilters
+    % Same FIR order, design and band edges as compare_wirephantom_Peak50_filters.
+    filterNames = {'Baseline','A','C'};
+    bands_MHz = [9 22.5; 5 20; 5 25];
+    filterLabels = {'Baseline   9-22.5 MHz','Filter A (default)   5-20 MHz','Filter C   5-25 MHz'};
+    nFilters = size(bands_MHz,1);
+    assert(filter.n==260,'Expected the order-260 filter used in the wire test.');
+    kernels = zeros(nFilters,filter.n+1);
+    for j=1:nFilters
+        edge = bands_MHz(j,:)*1e6/(fs/2);
+        kernels(j,:) = fir2(filter.n,[0 edge(1) edge(1) edge(2) edge(2) 1],[0 0 1 1 0 0]);
+    end
+    assert(max(abs(kernels(2,:)-kernel(:).'))<1e-12,'Expected Filter A (5-20 MHz) in PA_filter.mat.');
+    kernels(2,:) = kernel(:).';
+    % The stored wire gain is fixed across all three candidates.
+    gain = gain(:,strcmp(methodNames,'Peak50_CF'));
+    gain_dB = 20*log10(gain);
+    useCF = true;
+    methodNames = {'Peak50_CF'};
+    [~,~,weighted] = circularSAFT(PA_input,peak50,valid);
+    rf = zeros(size(PA_input));
+    rf(:,valid) = weighted;
+    clear weighted
+    theta = da*(1:N_ascan)-pi;
+    xPolar = sin(theta(:))*r1(valid);
+    yPolar = cos(theta(:))*r1(valid);
+    inZoom = xPolar>=zoomX(1) & xPolar<=zoomX(2) & yPolar>=zoomY(1) & yPolar<=zoomY(2);
+    assert(any(inZoom(:)),'Detail rectangle lies outside the reconstruction.');
+    clear xPolar yPolar
+    % Only the acquired gate is used for measurement and display. Filtering
+    % and the Hilbert transform still run along all 2500 samples.
+    env = zeros([size(PA_input),nFilters]);
+    envComp = zeros(size(env));
+    compRmsByDepth = zeros(numel(valid),nFilters);
+    compPeakByDepth = compRmsByDepth;
+    fullRMS = zeros(nFilters,1); zoomRMS = fullRMS; fullPeak = fullRMS;
+    depthResults = table(valid(:),depth_mm,gain,gain_dB,heldEndpoint, ...
+        'VariableNames',{'Sample','Depth_mm','Gain','Gain_dB','GainEndpointHeld'});
+    for j=1:nFilters
+        e = linearEnvelope(rf,kernels(j,:));
+        env(:,:,j) = e;
+        e(:,valid) = e(:,valid).*gain.';
+        envComp(:,:,j) = e;
+        a = e(:,valid);
+        assert(all(isfinite(a(:))) && max(a(:))>0,'Invalid compensated image.');
+        fullPeak(j) = max(a(:));
+        fullRMS(j) = sqrt(mean(a(:).^2));
+        zoomRMS(j) = sqrt(mean(a(inZoom).^2));
+        compRmsByDepth(:,j) = sqrt(mean(a.^2,1)).';
+        compPeakByDepth(:,j) = max(a,[],1).';
+        depthResults.([filterNames{j} '_RMS']) = compRmsByDepth(:,j);
+        depthResults.([filterNames{j} '_Peak']) = compPeakByDepth(:,j);
+    end
+    clear a e
+    globalPeak = max(fullPeak);  % one reference across all compensated images
+    comparison = table(string(filterNames(:)),bands_MHz(:,1),bands_MHz(:,2), ...
+        fullPeak,fullRMS,20*log10(fullRMS/fullRMS(1)),zoomRMS,20*log10(zoomRMS/zoomRMS(1)), ...
+        'VariableNames',{'Filter','Low_MHz','High_MHz','Peak','FullRMS', ...
+        'FullChange_dB','DetailRMS','DetailChange_dB'});
+    disp(comparison);
+    writetable(comparison,fullfile(BackupFolder,'summary.csv'));
+    writetable(depthResults,fullfile(BackupFolder,'amplitude_by_depth.csv'));
+    save(fullfile(BackupFolder,'reconstructions.mat'),'PA_input','rf','env','envComp', ...
+        'filterNames','filterLabels','bands_MHz','kernels','filter','methodNames','useCF', ...
+        'valid','depth_mm','z','r1','theta','dr','da','rp','vs','fs','peak50','peak50File', ...
+        'peak50Calibrated','gain','gain_dB','heldEndpoint','gainFile','settingsFile', ...
+        'sourceInfo','filename','requestedFrame','filenumber','displayRange_dB', ...
+        'zoomX','zoomY','inZoom','globalPeak','comparison','depthResults', ...
+        'compRmsByDepth','compPeakByDepth','-v7.3');
+    plotFilters(envComp,filterLabels,valid,theta,r1,depth_mm,zoomX,zoomY, ...
+        globalPeak,displayRange_dB,requestedFrame,compRmsByDepth,BackupFolder);
+    fprintf('Finished. Results saved in %s\n',BackupFolder);
+    return
+end
 
 %% Reconstruct each aperture once. Keep both the plain and CF-weighted RF.
 nMethods = numel(methodNames);
@@ -404,4 +493,64 @@ end
 colormap(fig,hot(256));
 cb=colorbar(ax); cb.Layout.Tile='east'; cb.Label.String='dB';
 exportgraphics(fig,fullfile(dest,'polar_comparison.png'),'Resolution',130);
+end
+
+function plotFilters(E,names,valid,theta,r,z,zx,zy,ref,rangeDB,label,rmsDepth,dest)
+% Interpolate linear envelopes, then convert to the common log scale.
+limits = [-rangeDB 0];
+fig = figure('Color','w','Name','Peak50-CF filter comparison','Position',[25 25 1520 1030]);
+L = tiledlayout(fig,2,3,'TileSpacing','compact','Padding','compact');
+title(L,sprintf('PA elastography   |   Frame %d   |   Peak50 SAFT-CF with depth compensation',label));
+subtitle(L,sprintf('Shared scale from -%g to 0 dB. Cyan boxes mark the region enlarged below.',rangeDB));
+for detail=0:1
+    if detail
+        x=linspace(zx(1),zx(2),550); y=linspace(zy(1),zy(2),550);
+    else
+        extent=ceil(max(r(valid)));
+        x=linspace(-extent,extent,1000); y=x;
+    end
+    [X,Y]=meshgrid(x,y);
+    angle=atan2(X,Y); radius=hypot(X,Y);
+    for j=1:numel(names)
+        polar=E([end 1:end],valid,j).';
+        cart=interp2([-pi theta],r(valid),polar,angle,radius,'linear',0);
+        ax=nexttile(L);
+        imagesc(ax,x,y,20*log10(max(cart/ref,realmin)),limits);
+        axis(ax,'image');
+        if detail
+            xlabel(ax,'x (mm)');
+        else
+            title(ax,names{j});
+            rectangle(ax,'Position',[zx(1) zy(1) diff(zx) diff(zy)], ...
+                'EdgeColor',[.10 .95 .98],'LineWidth',1.1);
+        end
+        if j==1, ylabel(ax,'y (mm)'); end
+    end
+end
+colormap(fig,hot(256));
+cb=colorbar(ax); cb.Layout.Tile='east'; cb.Label.String='Envelope (dB)';
+exportgraphics(fig,fullfile(dest,'comparison.png'),'Resolution',140);
+
+fig = figure('Color','w','Name','Polar comparison','Position',[35 45 1520 900]);
+L = tiledlayout(fig,3,1,'TileSpacing','compact','Padding','compact');
+title(L,sprintf('Peak50 SAFT-CF   |   Frame %d   |   Depth-compensated envelopes',label));
+for j=1:numel(names)
+    ax=nexttile(L);
+    imagesc(ax,1:size(E,1),z,20*log10(max(E(:,valid,j).'/ref,realmin)),limits);
+    title(ax,names{j}); ylabel(ax,'Depth (mm)');
+end
+xlabel(L,'A-line number'); colormap(fig,hot(256));
+cb=colorbar(ax); cb.Layout.Tile='east'; cb.Label.String='Envelope (dB)';
+exportgraphics(fig,fullfile(dest,'polar_comparison.png'),'Resolution',135);
+
+fig=figure('Color','w','Name','Filter amplitudes','Position',[50 40 1250 630]);
+ax=axes(fig);
+ax.ColorOrder=[.17 .22 .32;.00 .46 .69;.84 .32 .05]; hold(ax,'on');
+h=plot(ax,z,rmsDepth,'LineWidth',1.4);
+xline(ax,15,':k','Focus','LabelOrientation','horizontal');
+xlabel(ax,'Depth from probe surface (mm)'); ylabel(ax,'Linear envelope RMS (a.u.)');
+grid(ax,'on'); xlim(ax,z([1 end]));
+title(ax,sprintf('Frame %d   |   Compensated RMS over all 1,000 A-lines',label));
+legend(ax,h,names,'Location','best','Box','off');
+exportgraphics(fig,fullfile(dest,'amplitude_by_depth.png'),'Resolution',140);
 end
